@@ -16,7 +16,7 @@ class ChildArgvTest(unittest.TestCase):
         argv = [SCRIPT, "--device", "cpu", "--op", "layer_norm,softmax"]
         with (
             patch.object(sys, "argv", argv),
-            patch.object(run_utils.subprocess, "check_call") as check_call,
+            patch.object(run_utils, "check_call_in_own_group") as check_call,
         ):
             run_utils.run_in_task("softmax")
         cmd = check_call.call_args.args[0]
