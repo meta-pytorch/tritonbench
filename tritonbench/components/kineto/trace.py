@@ -132,7 +132,6 @@ def do_bench_kineto(
     warmup: Optional[int],
     rep: Optional[int],
     grad_to_none=None,
-    fast_flush=True,
     profile_opts=None,
     output_dir=None,
     use_cuda_graphs: bool = False,
@@ -148,8 +147,6 @@ def do_bench_kineto(
     :type warmup: int
     :param grad_to_none: Reset the gradient of the provided tensor to None
     :type grad_to_none: torch.tensor, optional
-    :param fast_flush: Use faster kernel to flush L2 between measurements
-    :type fast_flush: bool
     :param profile_opts: Options to pass into profiler.profile
     :type profile_opts: dict, optional
     :param output_dir: Output directory to store the trace locally. When set,
@@ -177,11 +174,10 @@ def do_bench_kineto(
     # before each kernel call to make sure that the L2
     # doesn't contain any input data before the run
     if not skip_cache_clearing:
-        if fast_flush:
-            cache = torch.empty(int(256e6 // 4), dtype=torch.int, device="cuda")
-        else:
-            cache = torch.empty(int(256e6), dtype=torch.int8, device="cuda")
-        clear_cache = cache.zero_
+        import triton
+
+        cache = triton.runtime.driver.active.get_empty_cache_for_benchmark()
+        clear_cache = lambda: triton.runtime.driver.active.clear_cache(cache)
     else:
         clear_cache = lambda *args: None
 
