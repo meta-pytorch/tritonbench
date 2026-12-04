@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import copy
 import csv
 import json
@@ -6,9 +7,11 @@ import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -90,6 +93,9 @@ ENV_CHECK_MAP = {
 }
 
 SPECIAL_CONFIG_FIELDS = {"common_args"}
+# Seconds a config entry may run before run_in_task stops it; an entry
+# overrides it with its own `timeout` field.
+DEFAULT_ENTRY_TIMEOUT_S = 900
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -978,6 +984,7 @@ def _run_config_entry(
         extra_envs=config_extra_envs,
         override_envs=override_envs,
         capture_output=capture_output,
+        timeout_s=int(benchmark_config.get("timeout", DEFAULT_ENTRY_TIMEOUT_S)),
         benchmark_group_name=benchmark_group_name,
     )
     return False
@@ -1051,6 +1058,52 @@ def run_one_operator(task_args: List[str], with_bwd: bool = False):
         op.run()
 
 
+@contextlib.contextmanager
+def _sigterm_raises_system_exit():
+    """While the block runs, a SIGTERM raises SystemExit instead of ending the process.
+
+    Signal handlers can only be set in the main thread; elsewhere this does nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _exit(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, _exit)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+
+def check_call_in_own_group(cmd: List[str], timeout_s: int, **popen_kwargs) -> None:
+    """subprocess.check_call with a timeout that stops every process cmd started.
+
+    check_call kills only the process it started. A benchmark entry starts
+    others (the XAR trampoline runs Python as its child; autotuning and
+    compilation start more), and those would keep running, and keep using the
+    GPU, into the next entry. Here cmd runs in its own process group, and a
+    timeout, an interrupt or a SIGTERM kills the whole group. The SIGTERM case
+    matters because that group is no longer this process's: torchelastic stops
+    a worker by signalling the worker's group, which would miss cmd.
+    """
+    with subprocess.Popen(cmd, start_new_session=True, **popen_kwargs) as proc:
+        with _sigterm_raises_system_exit():
+            try:
+                returncode = proc.wait(timeout=timeout_s)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                raise
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
+
+
 def run_in_task(
     op: Optional[str] = None,
     op_args: Optional[List[str]] = None,
@@ -1059,7 +1112,7 @@ def run_in_task(
     extra_envs: Optional[Dict[str, str]] = None,
     override_envs: bool = False,
     capture_output: Optional[str] = None,
-    timeout_s: int = 900,
+    timeout_s: int = DEFAULT_ENTRY_TIMEOUT_S,
     benchmark_group_name: Optional[str] = None,
 ) -> None:
     log_prefix = benchmark_group_name or "tritonbench"
@@ -1118,13 +1171,13 @@ def run_in_task(
         if capture_output:
             stdout = open(os.path.join(capture_output, "stdout.log"), "w")
             stderr = open(os.path.join(capture_output, "stderr.log"), "w")
-        subprocess.check_call(
+        check_call_in_own_group(
             op_task_cmd,
+            timeout_s,
             stdout=stdout,
             stderr=stderr,
             cwd=cwd,
             env=subprocess_env,
-            timeout=timeout_s,
         )
         benchmark_time = time.perf_counter() - start_time
         logger.info(
