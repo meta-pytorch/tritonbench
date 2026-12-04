@@ -1,4 +1,5 @@
 import logging
+import re
 import statistics
 import time
 from functools import partial
@@ -33,23 +34,27 @@ except ImportError:
 
 NS_TO_MS = 1e-6
 logger = logging.getLogger(__name__)
-# Kernel name for L2 cache clearing - we want to exclude this from latency measurements
-# On NVIDIA: FillFunctor<int>, on AMD/ROCm: FillFunctor<float> with [clone .kd] suffix
-# Use substring matching via _is_cache_clear_kernel() instead of exact match
+# Kernel names for L2 cache clearing, excluded from latency measurements:
+# the driver's read-flush kernel and the zero-fill FillFunctor kernels.
+# Matched by _is_cache_clear_kernel(), not by exact name.
 CACHE_CLEAR_KERNEL = "void at::native::vectorized_elementwise_kernel<4, at::native::FillFunctor<int>, std::array<char*, 1ul> >(int, at::native::FillFunctor<int>, std::array<char*, 1ul>)"
 
 
 def _is_cache_clear_kernel(name: str) -> bool:
-    """Check if a kernel event is the L2 cache clearing kernel.
+    """Check if a kernel event is an L2 cache clearing kernel.
 
-    Matches NVIDIA (``vectorized_elementwise_kernel``, ``FillFunctor<int>``),
-    AMD/ROCm (same, ``FillFunctor<float>`` with a ``[clone .kd]`` suffix) and
+    Matches the driver's ``_read_flush_kernel`` as the leading name token
+    (optionally followed by ``.kd`` or `` [clone``), NVIDIA
+    (``vectorized_elementwise_kernel``, ``FillFunctor<int>``), AMD/ROCm
+    (same, ``FillFunctor<float>`` with a ``[clone .kd]`` suffix) and
     Intel XPU (``at::native::xpu::VectorizedElementwiseKernel``,
     ``at::native::xpu::FillFunctor<int>``) spellings. The XPU name is CamelCase,
     so match case-insensitively: missing it silently folds the 256MB cache-clear
     fill into every reported latency.
     """
     lowered = name.lower()
+    if re.match(r"_read_flush_kernel(?:\.kd| \[clone|$)", lowered):
+        return True
     return (
         "vectorized" in lowered
         and "elementwise" in lowered
@@ -226,7 +231,11 @@ def _do_bench_cudagraph_with_cache_clear(
         if not skip_cache_clearing
         else None
     )
-    clear_cache_fn = cache.zero_ if not skip_cache_clearing else lambda *args: None
+    clear_cache_fn = (
+        (lambda: triton.runtime.driver.active.clear_cache(cache))
+        if not skip_cache_clearing
+        else lambda *args: None
+    )
 
     device_module = get_device_module()
     graph_cls = get_graph_cls()
@@ -332,7 +341,11 @@ def _do_bench_profiler(
         else None
     )
 
-    clear_cache_fn = cache.zero_ if not skip_cache_clearing else lambda *args: None
+    clear_cache_fn = (
+        (lambda: triton.runtime.driver.active.clear_cache(cache))
+        if not skip_cache_clearing
+        else lambda *args: None
+    )
     estimate_ms = estimate_gpu_runtime_ms(
         fn,
         grad_to_none=grad_to_none,
