@@ -109,13 +109,28 @@ def run_benchmark_config_ci(
     ci: bool = False,
     log_scuba: bool = False,
     logging_group: str | None = None,
+    entry_filter: Callable[[str], bool] | None = None,
 ) -> str | Path:
-    """Run a benchmark config, returning the output dir holding the result jsons."""
+    """Run a benchmark config, returning the output dir holding the result jsons.
+
+    `entry_filter`, if given, is asked for each entry right before it would run;
+    an entry it rejects is skipped and left out of the job summary.
+    """
     from tritonbench.utils.run_utils import run_config, SPECIAL_CONFIG_FIELDS
     from tritonbench.utils.scuba_utils import decorate_benchmark_data, log_benchmark
 
     benchmark_start_time = time.time()
     output_files = []
+    filtered_out = set()
+
+    def selected(benchmark: str, op_name: str) -> bool:
+        if op is not None and op_name != op:
+            return False
+        if entry_filter is not None and not entry_filter(benchmark):
+            filtered_out.add(benchmark)
+            return False
+        return True
+
     run_timestamp, output_dir = setup_output_dir(
         benchmark_group_name, ci=ci, output_dir=output_dir
     )
@@ -132,7 +147,7 @@ def run_benchmark_config_ci(
         per_benchmark_extra_args.extend(["--output-json", str(output_file.absolute())])
         per_benchmark_map[benchmark] = {
             "extra_args": per_benchmark_extra_args,
-            "enable_condition": lambda op_name: op == None or op_name == op,
+            "enable_condition": partial(selected, benchmark),
             "callback": partial(
                 post_run_callback,
                 logger,
@@ -173,13 +188,14 @@ def run_benchmark_config_ci(
         metrics = aggregated_obj.get("metrics", {})
         failed_benchmarks = []
         num_success = 0
-        for benchmark in per_benchmark_map:
+        summarized = [b for b in per_benchmark_map if b not in filtered_out]
+        for benchmark in summarized:
             pass_key = f"tritonbench_{benchmark}-pass"
             if metrics.get(pass_key) == 1:
                 num_success += 1
             else:
                 failed_benchmarks.append(benchmark)
-        num_total = len(per_benchmark_map)
+        num_total = len(summarized)
         num_failed = len(failed_benchmarks)
         pass_rate = num_success / num_total if num_total > 0 else 0.0
         log_job_summary_to_scuba(
