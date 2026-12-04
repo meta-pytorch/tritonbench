@@ -13,14 +13,6 @@ from tritonbench.operators.gemm.partition_k import (
     matmul_partition_k as matmul_partition_k_kernel,
 )
 from tritonbench.operators.gemm.stream_k import streamk_amd_matmul, streamk_cuda_matmul
-
-if False:
-    from tritonbench.operators.gemm.warp_spec_persistent_matmul import (
-        blackwell_matmul_descriptor_persistent,
-        blackwell_matmul_tma,
-        blackwell_matmul_tma_persistent,
-        blackwell_matmul_tma_persistent_splitk,
-    )
 from tritonbench.utils.triton_utils import (
     has_tlx,
     has_tlx_op,
@@ -53,6 +45,14 @@ with try_import("HAS_THUNDERKITTENS"):
         import thunderkittens as tk
 
     _ = tk.bf16_b200_gemm
+
+with try_import("HAS_WS_PERSISTENT_MATMUL"):
+    from tritonbench.operators.gemm.warp_spec_persistent_matmul import (
+        blackwell_matmul_descriptor_persistent,
+        blackwell_matmul_tma,
+        blackwell_matmul_tma_persistent,
+        blackwell_matmul_tma_persistent_splitk,
+    )
 
 from tritonbench.data.llama import llama_shapes
 from tritonbench.utils.data_utils import get_production_shapes
@@ -663,7 +663,7 @@ class Operator(BenchmarkOperator):
             return lambda: _tlx_mm(a_tlx, b_tlx, space=space) + bias
         return lambda: _tlx_mm(a_tlx, b_tlx, space=space)
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_warpspec_tma_persistent_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return (
@@ -673,7 +673,9 @@ class Operator(BenchmarkOperator):
         else:
             return lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=True)
 
-    @register_benchmark(enabled=IS_BLACKWELL, fwd_only=True)
+    @register_benchmark(
+        enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL, fwd_only=True
+    )
     def triton_warpspec_tma_persistent_splitk_matmul(self, a, b, bias) -> Callable:
         """Warp-specialized persistent split-K matmul for large-K undersaturated GEMMs.
 
@@ -687,7 +689,7 @@ class Operator(BenchmarkOperator):
         else:
             return lambda: blackwell_matmul_tma_persistent_splitk(a, b)
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_tma_persistent_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return (
@@ -697,21 +699,21 @@ class Operator(BenchmarkOperator):
         else:
             return lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=False)
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_warpspec_tma_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return lambda: blackwell_matmul_tma(a, b, warp_specialize=True) + bias
         else:
             return lambda: blackwell_matmul_tma(a, b, warp_specialize=True)
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_tma_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return lambda: blackwell_matmul_tma(a, b, warp_specialize=False) + bias
         else:
             return lambda: blackwell_matmul_tma(a, b, warp_specialize=False)
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_warpspec_descriptor_persistent_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return (
@@ -725,7 +727,7 @@ class Operator(BenchmarkOperator):
                 a, b, warp_specialize=True
             )
 
-    @register_benchmark(enabled=IS_BLACKWELL)
+    @register_benchmark(enabled=IS_BLACKWELL and HAS_WS_PERSISTENT_MATMUL)
     def triton_descriptor_persistent_matmul(self, a, b, bias) -> Callable:
         if bias is not None:
             return (
