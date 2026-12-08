@@ -418,7 +418,11 @@ def do_bench_events(
         else None
     )
 
-    clear_cache_fn = cache.zero_ if not skip_cache_clearing else lambda *args: None
+    clear_cache_fn = (
+        (lambda: triton.runtime.driver.active.clear_cache(cache))
+        if not skip_cache_clearing
+        else lambda *args: None
+    )
     if grad_to_none is not None:
 
         def grad_to_none_fn():
