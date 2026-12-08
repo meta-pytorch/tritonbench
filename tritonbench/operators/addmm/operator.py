@@ -235,7 +235,6 @@ class Operator(BenchmarkOperator):
         # torchTLX is independent of max_autotune, so it is explicitly off.
         # force_disable_caches prevents a prior allow-mode or stock-Triton choice
         # from being reused through the autotune cache.
-        # Gated to AMD MI350x (gfx950), where the TLX addmm template exists.
         install_torch_tlx()
         torch._dynamo.reset()
         # Compile options rather than config.patch: they also apply to
