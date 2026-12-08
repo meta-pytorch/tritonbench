@@ -5,7 +5,7 @@ import torch
 import triton
 import triton.language as tl
 from tritonbench.utils.data_utils import get_production_shapes
-from tritonbench.utils.env_utils import is_fbcode, is_hip
+from tritonbench.utils.env_utils import IS_BLACKWELL, is_fbcode, is_hip, IS_HOPPER
 from tritonbench.utils.triton_op import (
     BenchmarkOperator,
     BenchmarkOperatorMetrics,
@@ -14,6 +14,12 @@ from tritonbench.utils.triton_op import (
     register_metric,
     register_x_val,
 )
+
+try:
+    from triton.tlx.ops import softmax as tlx_softmax
+except ImportError:
+    tlx_softmax = None
+
 
 try:
     from quack.softmax import softmax as quack_softmax
@@ -361,6 +367,12 @@ class Operator(BenchmarkOperator):
             return torch.nn.functional.softmax(x, dim=1)
 
         return _inner
+
+    @register_benchmark(enabled=tlx_softmax is not None and (IS_HOPPER or IS_BLACKWELL))
+    def tlx_ops(self, x):
+        if tlx_softmax is None:
+            raise RuntimeError("The tlx_ops backend requires triton.tlx.ops.softmax")
+        return lambda: tlx_softmax(x)
 
     @register_benchmark(enabled=HAS_QUACK)
     def quack(self, x):
