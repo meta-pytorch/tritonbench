@@ -1275,7 +1275,7 @@ def _attn_fwd_compute_ws_with_dp(
         tl.store(O_block_ptr, acc.to(Out.type.element_ty))
 
 
-@triton.autotune(list(filter(keep, configsWS)), key=["N_CTX"])
+@triton.autotune(list(filter(keep, configsWS)), key=["N_CTX", "HEAD_DIM"])
 @triton.jit
 def _attn_fwd_ws(
     Q,
@@ -1403,7 +1403,9 @@ def _attn_fwd_ws(
         )
 
 
-@triton.autotune(list(filter(keep, configsOrig + configsOpt)), key=["N_CTX"])
+@triton.autotune(
+    list(filter(keep, configsOrig + configsOpt)), key=["N_CTX", "HEAD_DIM"]
+)
 @triton.jit
 def _attn_fwd_base_opt(
     Q,
@@ -1520,7 +1522,7 @@ def prune_invalid_configs(configs, named_args, **kwargs):
 # use either configsTma or configsTmaWS, not configsTma + configsTmaWS
 @triton.autotune(
     list(filter(keep, configsTma + configsTmaWS)),
-    key=["N_CTX"],
+    key=["N_CTX", "HEAD_DIM"],
     prune_configs_by={"early_config_prune": prune_invalid_configs},
 )
 @triton.jit
@@ -1735,7 +1737,7 @@ def _attn_fwd_tma_unified(
         )
 
 
-@triton.autotune(list(filter(keep, configsTmaWSPersistent)), key=["N_CTX"])
+@triton.autotune(list(filter(keep, configsTmaWSPersistent)), key=["N_CTX", "HEAD_DIM"])
 @triton.jit
 def _attn_fwd_tma_ws_persistent(  # Q, V, desc_k, desc_v, sm_scale, M, Out,  #
     Q,
