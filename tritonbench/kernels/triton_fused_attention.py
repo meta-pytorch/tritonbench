@@ -145,6 +145,22 @@ def _attn_fwd_iteration(
 
 
 @triton.jit
+def _attn_fwd_key_range(
+    start_m,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    STAGE: tl.constexpr,
+    N_CTX: tl.constexpr,
+):
+    cut = start_m * BLOCK_M // BLOCK_N * BLOCK_N
+    if STAGE == 1:
+        return 0, cut
+    elif STAGE == 2:
+        return cut, (start_m + 1) * BLOCK_M
+    return 0, N_CTX
+
+
+@triton.jit
 def _attn_fwd_inner_autows(
     acc,
     l_i,
@@ -173,15 +189,7 @@ def _attn_fwd_inner_autows(
     LOOP_SCHEDULE: tl.constexpr,
     WARP_SPECIALIZE: tl.constexpr,
 ):
-    # range of values handled by this stage
-    if STAGE == 1:
-        lo, hi = 0, start_m * BLOCK_M
-    elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
-        lo = tl.multiple_of(lo, BLOCK_M)
-    # causal = False
-    else:
-        lo, hi = 0, N_CTX
+    lo, hi = _attn_fwd_key_range(start_m, BLOCK_M, BLOCK_N, STAGE, N_CTX)
     if not ENABLE_TMA:
         K_ptrs += lo * stride_kn
         V_ptrs += lo * stride_vk
@@ -246,15 +254,7 @@ def _attn_fwd_inner(
     ENABLE_TMA: tl.constexpr,
     LOOP_SCHEDULE: tl.constexpr,
 ):
-    # range of values handled by this stage
-    if STAGE == 1:
-        lo, hi = 0, start_m * BLOCK_M
-    elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
-        lo = tl.multiple_of(lo, BLOCK_M)
-    # causal = False
-    else:
-        lo, hi = 0, N_CTX
+    lo, hi = _attn_fwd_key_range(start_m, BLOCK_M, BLOCK_N, STAGE, N_CTX)
     if not ENABLE_TMA:
         K_ptrs += lo * stride_kn
         V_ptrs += lo * stride_vk
@@ -317,15 +317,7 @@ def _attn_fwd_inner_ws(
     ENABLE_TMA: tl.constexpr,
     LOOP_SCHEDULE: tl.constexpr,
 ):
-    # range of values handled by this stage
-    if STAGE == 1:
-        lo, hi = 0, start_m * BLOCK_M
-    elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
-        lo = tl.multiple_of(lo, BLOCK_M)
-    # causal = False
-    else:
-        lo, hi = 0, N_CTX
+    lo, hi = _attn_fwd_key_range(start_m, BLOCK_M, BLOCK_N, STAGE, N_CTX)
     if not ENABLE_TMA:
         K_ptrs += lo * stride_kn
         V_ptrs += lo * stride_vk
@@ -439,15 +431,7 @@ def _attn_fwd_inner_ws_with_dp(
     LAST_CORRECTION: tl.constexpr,
     ALPHA_REMAT: tl.constexpr,
 ):
-    # range of values handled by this stage
-    if STAGE == 1:
-        lo, hi = 0, start_m * BLOCK_M
-    elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
-        lo = tl.multiple_of(lo, BLOCK_M)
-    # causal = False
-    else:
-        lo, hi = 0, N_CTX
+    lo, hi = _attn_fwd_key_range(start_m, BLOCK_M, BLOCK_N, STAGE, N_CTX)
     if not ENABLE_TMA:
         K_block_ptr = tl.advance(K_block_ptr, (0, lo))
         V_block_ptr = tl.advance(V_block_ptr, (lo, 0))
