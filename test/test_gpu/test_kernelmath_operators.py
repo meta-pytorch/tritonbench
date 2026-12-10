@@ -3,6 +3,7 @@ import unittest
 import torch
 import torch.nn.functional as F
 from tritonbench.operators.gdpa.triton_autows import triton_autows_gdpa
+from tritonbench.operators.jagged_softmax.operator import Operator as JaggedSoftmax
 
 
 class KernelmathOperatorsTest(unittest.TestCase):
@@ -39,3 +40,14 @@ class KernelmathOperatorsTest(unittest.TestCase):
                 .to(q.dtype)
             )
             torch.testing.assert_close(out, ref, rtol=0.02, atol=0.015)
+
+    def test_jagged_softmax_underestimated_hint(self):
+        values = torch.randn(61, 7, device="cuda")
+        lengths = (8, 0, 53)
+        offsets = torch.tensor([0, 8, 8, 61], device=values.device)
+        x = torch.nested.nested_tensor_from_jagged(
+            values, offsets=offsets, max_seqlen=8
+        )
+        out = JaggedSoftmax.triton_jagged_softmax_tile(None, x, 3, 7, 8, 0.0)()
+        ref = torch.cat([chunk.softmax(0) for chunk in values.split(lengths)])
+        torch.testing.assert_close(out, ref)
