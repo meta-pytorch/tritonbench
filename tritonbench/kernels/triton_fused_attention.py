@@ -898,7 +898,7 @@ def _attn_fwd_compute(
     m_i += tl.math.log2(l_i)
     acc = acc / l_i[:, None]
     m_ptrs = M + off_hz * N_CTX + offs_m
-    m_mask = off_hz * N_CTX + offs_m < N_CTX
+    m_mask = offs_m < N_CTX
     tl.store(m_ptrs, m_i, mask=m_mask)
     if ENABLE_TMA:
         desc_o.store(
