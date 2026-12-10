@@ -42,10 +42,13 @@ def do_bench_in_task(
         fn()
     torch.cuda.synchronize()
 
-    cache = torch.empty(int(256e6 // 4), dtype=torch.int, device="cuda")
+    import triton
+
+    cache = triton.runtime.driver.active.get_empty_cache_for_benchmark()
+    clear_cache_fn = lambda: triton.runtime.driver.active.clear_cache(cache)
 
     if warmup == True:
-        estimate_ms = estimate_gpu_runtime_ms(fn, clear_cache_fn=cache.zero_)
+        estimate_ms = estimate_gpu_runtime_ms(fn, clear_cache_fn=clear_cache_fn)
         warmup, _ = resolve_warmup_and_rep(warmup, None, estimate_ms)
 
         # compute number of warmup and repeat
@@ -61,7 +64,7 @@ def do_bench_in_task(
         for x in grad_to_none:
             x.grad = None
     # we clear the L2 cache before run
-    cache.zero_()
+    clear_cache_fn()
     with cuda_profiler_range(use_cuda_profiler_range):
         nvtx_range_id = torch.cuda.nvtx.range_start(range_name)
         fn()

@@ -13,10 +13,10 @@ _cache_clear_buffer_primed = False
 def prime_cache_clear_buffer() -> None:
     """Allocate and first-touch the L2 cache-clear buffer, once per process.
 
-    Benchmarkers flush the L2 by zeroing the ~256MB scratch buffer returned by
-    ``get_empty_cache_for_benchmark()``. Zeroing a freshly allocated buffer
-    pays a one-off page-mapping cost (measured ~6ms, versus ~0.04ms once the
-    pages are resident). Triton's ``do_bench`` runs its 5-iteration runtime
+    Benchmarkers flush the L2 by clearing the ~256MB scratch buffer returned
+    by ``get_empty_cache_for_benchmark()`` through the driver. Clearing a
+    freshly allocated buffer pays a one-off page-mapping cost before its
+    pages are resident. Triton's ``do_bench`` runs its 5-iteration runtime
     estimate with no prior flush, so whichever backend happens to be measured
     first in a process folds that one-off into its ``estimate_ms`` -- inflating
     it by two orders of magnitude and shrinking the sample count it derives,
