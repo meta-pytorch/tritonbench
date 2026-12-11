@@ -130,6 +130,11 @@ theorem split_key_adjoints [CommRing α] {β : Type} (left right : List κ) (qs 
     reduceSum dq (left ++ right) = reduceSum dq left + reduceSum dq right := by
   simp [List.map_append, sum_append]
 
+theorem head_lse_bounds (h n i : Nat) :
+    (h*n ≤ h*n+i ∧ h*n+i < (h+1)*n) ↔ i < n := by
+  rw [Nat.succ_mul]
+  omega
+
 structure SearchResults where
   normalizedDotScalePower : Nat
   liveMeanCorrectionPower : Nat
