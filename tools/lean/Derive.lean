@@ -135,6 +135,17 @@ theorem head_lse_bounds (h n i : Nat) :
   rw [Nat.succ_mul]
   omega
 
+theorem causal_partition (tile rows width lane key : Nat) (hw : 0 < width) (hl : lane < rows) :
+    let c := tile*rows
+    let p := (c/width)*width
+    p ≤ c ∧ c < p+width ∧
+    ((key < p ∨ (p ≤ key ∧ key < (tile+1)*rows ∧ key ≤ c+lane)) ↔ key ≤ c+lane) ∧ ¬(key < p ∧ p ≤ key) := by
+  dsimp only
+  rw [Nat.succ_mul]
+  have h : (tile*rows/width)*width + tile*rows%width = tile*rows := by simpa [Nat.mul_comm] using Nat.div_add_mod (tile*rows) width
+  have hr := Nat.mod_lt (tile*rows) hw
+  omega
+
 structure SearchResults where
   normalizedDotScalePower : Nat
   liveMeanCorrectionPower : Nat
