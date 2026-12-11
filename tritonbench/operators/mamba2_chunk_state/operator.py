@@ -8,6 +8,7 @@ from itertools import chain
 from typing import Any, Callable, Generator, List, Optional
 
 import torch
+import torch.nn.functional as F
 from tritonbench.utils.input import input_filter
 from tritonbench.utils.python_utils import try_import
 from tritonbench.utils.triton_op import (
