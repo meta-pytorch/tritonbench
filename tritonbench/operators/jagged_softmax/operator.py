@@ -30,6 +30,7 @@ from tritonbench.utils.triton_op import (
 )
 
 from .kernels import (
+    jagged_softmax_tile,
     triton_jagged_softmax_kernel_simple_fused_buffer_then_sum,
     triton_jagged_softmax_kernel_variable_length_loop_buffer_then_sum,
 )
@@ -148,6 +149,26 @@ class Operator(BenchmarkOperator):
         return _inner
 
     @register_benchmark()
+    def triton_jagged_softmax_tile(self, x, B, M, seqlen, sparsity):
+        values = x.values()
+        features = values.size(1)
+        hint = getattr(x, "_maybe_max_seqlen", None)
+        if (hint or seqlen) > 2048:
+            return lambda: execute_kernel_variable_length_loop(x)
+        rows = triton.next_power_of_2(max(1, hint or seqlen))
+        cols = min(triton.next_power_of_2(max(1, features)), max(1, 4096 // rows))
+
+        def _inner():
+            out = torch.empty_like(values)
+            if values.numel():
+                jagged_softmax_tile[(B * triton.cdiv(features, cols),)](
+                    values, x.offsets(), out, features, rows, cols, num_warps=4
+                )
+            return out
+
+        return _inner
+
+    @register_benchmark()
     def triton_jagged_softmax_variable_length_loop(
         self, x: torch.Tensor, B: int, M: int, seqlen: int, sparsity: float
     ):
@@ -247,12 +268,14 @@ class Operator(BenchmarkOperator):
             "torch_jagged_softmax_torch_sum",
             "triton_jagged_softmax_simple_fused",
             "triton_jagged_softmax_variable_length_loop",
+            "triton_jagged_softmax_tile",
             "torch_compile_nested_tensor_integration",
         ]
         line_names_all = [
             "PyTorch jagged softmax, torch.sum",
             "Triton kernel jagged softmax, simple fused",
             "Triton kernel jagged softmax, variable length loop",
+            "Triton kernel jagged softmax, tiled",
             "Inductor, NestedTensor integration",
         ]
         styles_all = get_styles(len(line_vals_all))
