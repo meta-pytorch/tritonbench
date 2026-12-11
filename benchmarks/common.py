@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import re
+import shlex
 import sys
 import tempfile
 import time
@@ -71,11 +73,139 @@ def strip_torchrun_env(env):
     return env
 
 
+# tritonbench_<op>_<mode>[x_<input>-<backend>]_<metric>
+RESULT_KEY = re.compile(
+    r"^tritonbench_(?P<op>.+?)_(?P<mode>fwd_bwd|fwd_no_grad|fwd|bwd)"
+    r"\[x_(?P<input>.*)-(?P<backend>[^\]-]+)\]_(?P<metric>\w+)$"
+)
+# Metrics a failing backend's error message takes the place of.
+PERF_METRICS = ("latency", "tflops", "gbps", "speedup", "accuracy")
+# A line that names an exception, e.g. "RuntimeError: ..." or
+# "torch._dynamo.exc.InternalTorchDynamoError: ...".
+EXCEPTION_LINE = re.compile(r"^[\w.]*(Error|Exception): ")
+# Messages that mean the backend does not support the input, not that it broke.
+UNSUPPORTED = re.compile(
+    r"returns None|not supported|does not support|only supports|not implemented",
+    re.IGNORECASE,
+)
+
+
+def entry_modes(args: str) -> list[str]:
+    """The modes an entry's `--mode a,b` names; run_config runs each on its own
+    and writes <entry>_<mode>.json for each."""
+    tokens = shlex.split(args or "")
+    for i, token in enumerate(tokens):
+        if token == "--mode" and i + 1 < len(tokens):
+            return [mode for mode in tokens[i + 1].split(",") if mode]
+        if token.startswith("--mode="):
+            return [mode for mode in token.split("=", 1)[1].split(",") if mode]
+    return []
+
+
+def merge_mode_results(output_file, modes) -> dict:
+    """The per-mode result files of an entry run with `--mode a,b`, merged.
+
+    A mode whose file is missing, empty or unreadable (it timed out or
+    crashed) gets a failing pass key, so it fails the entry. Empty when no
+    mode left a result.
+    """
+    merged = {}
+    missing = []
+    path = Path(output_file)
+    for mode in modes:
+        mode_file = path.with_name(f"{path.stem}_{mode}{path.suffix}")
+        try:
+            with open(mode_file, "r") as f:
+                merged.update(json.load(f))
+        except (OSError, ValueError):
+            missing.append(mode)
+    if merged:
+        for mode in missing:
+            merged[f"tritonbench_{path.stem}_{mode}-pass"] = 0
+    return merged
+
+
+def _error_line(message: str) -> str:
+    """The last line of an error message that names an exception, else its last
+    line: a torch.compile error ends with a hint on how to get more logs."""
+    lines = message.strip().splitlines()
+    return next(
+        (line for line in reversed(lines) if EXCEPTION_LINE.match(line)), lines[-1]
+    )
+
+
+def _is_number(value) -> bool:
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def backend_failures(output_files) -> list[dict]:
+    """Per op, backend and mode, the inputs whose result is an error message.
+
+    With --keep-going a failing backend's error takes the place of its
+    metrics in the result file. Each entry gives the inputs that failed, the
+    inputs the backend ran, the first error, and whether the error says the
+    backend does not support the input rather than that it broke.
+    """
+    runs = {}
+    for output_file in output_files:
+        try:
+            with open(output_file, "r") as f:
+                results = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for key, value in results.items():
+            m = RESULT_KEY.match(key)
+            if not m or m["input"] in ("average", "hashes"):
+                continue
+            run = runs.setdefault((m["op"], m["backend"], m["mode"]), ({}, set()))
+            run[1].add(m["input"])
+            if (
+                m["metric"] in PERF_METRICS
+                and isinstance(value, str)
+                and not _is_number(value)
+                and value.strip().lower() not in ("", "none", "nan", "unknown")
+            ):
+                run[0].setdefault(m["input"], _error_line(value))
+    failures = []
+    for (op, backend, mode), (errors, inputs) in sorted(runs.items()):
+        if errors:
+            error = next(iter(errors.values()))
+            failures.append(
+                {
+                    "op": op,
+                    "backend": backend,
+                    "mode": mode,
+                    "failed": len(errors),
+                    "inputs": len(inputs),
+                    "error": error,
+                    "unsupported": bool(UNSUPPORTED.search(error)),
+                }
+            )
+    return failures
+
+
 def post_run_callback(
-    logger, benchmark_group_name, benchmark, output_file, output_files, disabled
+    logger,
+    benchmark_group_name,
+    benchmark,
+    output_file,
+    output_files,
+    disabled,
+    modes=(),
 ):
     if disabled:
         return
+    if len(modes) > 1 and (
+        not os.path.exists(output_file) or os.path.getsize(output_file) == 0
+    ):
+        merged = merge_mode_results(output_file, modes)
+        if merged:
+            with open(output_file, "w") as f:
+                json.dump(merged, f, indent=4)
     if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
         logger.warning(f"[{benchmark_group_name}] Failed to run benchmark {benchmark}.")
         with open(output_file, "w") as f:
@@ -155,6 +285,9 @@ def run_benchmark_config_ci(
                 benchmark,
                 output_file,
                 output_files,
+                modes=entry_modes(
+                    (benchmark_config_obj[benchmark] or {}).get("args", "")
+                ),
             ),
         }
     # Run the config file w/per-benchmark extra args and callback
@@ -206,6 +339,7 @@ def run_benchmark_config_ci(
             num_total=num_total,
             pass_rate=pass_rate,
             failed_benchmarks=failed_benchmarks,
+            backend_failures=backend_failures(output_files),
         )
 
     return output_dir
