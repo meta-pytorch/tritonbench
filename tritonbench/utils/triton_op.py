@@ -2868,6 +2868,16 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
         latency_with_compile = op_task.get_attribute("_latency_with_compile_in_task")
         del op_task
         latency_without_compile = metrics.walltime
+        if latency_with_compile is None or latency_without_compile is None:
+            # The compile-time subprocess measured nothing; leave compile time
+            # empty instead of failing the backend's other metrics.
+            logger.warning(
+                "No compile time for %s on input %s: the compile-time run "
+                "measured nothing.",
+                fn_name,
+                input_id,
+            )
+            return None, None
         return latency_with_compile - latency_without_compile, None
 
     def hw_roofline(self) -> Optional[float]:
