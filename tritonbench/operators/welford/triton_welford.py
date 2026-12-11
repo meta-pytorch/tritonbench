@@ -172,7 +172,7 @@ def triton_red_fused_native_layer_norm_no_welford(
         tmp1 = tmp0.to(tl.float32)
         tmp2 = tl.broadcast_to(tmp1, [XBLOCK, RBLOCK])
         tmp4 = _tmp3 + tmp2
-        _tmp3 = tmp4
+        _tmp3 = tl.where(rmask, tmp4, _tmp3)
     tmp3 = tl.sum(_tmp3, 1)[:, None]
     tmp5 = rnumel  # 4096.0
     tmp6 = tmp3 / tmp5
@@ -191,7 +191,7 @@ def triton_red_fused_native_layer_norm_no_welford(
         tmp10 = tmp9 * tmp9
         tmp11 = tl.broadcast_to(tmp10, [XBLOCK, RBLOCK])
         tmp13 = _tmp12 + tmp11
-        _tmp12 = tmp13
+        _tmp12 = tl.where(rmask, tmp13, _tmp12)
     tmp12 = tl.sum(_tmp12, 1)[:, None]
     tmp14 = rnumel  # 4096.0
     tmp15 = tmp12 / tmp14

@@ -28,6 +28,8 @@ BUILDIN_SHAPES = [
     (262144, 7168),
     (262144, 8192),
 ]
+# torch_compile_welford unrolls one loop step per column, so tests use few columns.
+TEST_SHAPES = [(4096, 256)]
 
 
 class Operator(BenchmarkOperator):
@@ -38,7 +40,7 @@ class Operator(BenchmarkOperator):
         self, tb_args: argparse.Namespace, extra_args: Optional[List[str]] = None
     ):
         super().__init__(tb_args, extra_args)
-        self.shapes = BUILDIN_SHAPES
+        self.shapes = TEST_SHAPES if tb_args.test_only else BUILDIN_SHAPES
 
     @register_benchmark(enabled=HAS_CUDA_LAUNCH_HELPERS)
     def triton_welford(self, p1, p2, p3) -> Callable:
