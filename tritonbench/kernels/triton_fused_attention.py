@@ -2168,6 +2168,9 @@ def _attn_bwd_preprocess(
     O,
     DO,
     Delta,
+    K,
+    ScaledK,
+    key_scale,
     Z,
     H,
     N_CTX,
@@ -2177,13 +2180,11 @@ def _attn_bwd_preprocess(
     off_m = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
     off_hz = tl.program_id(1)
     off_n = tl.arange(0, HEAD_DIM)
-    # load
-    o = tl.load(
-        O + off_hz * HEAD_DIM * N_CTX + off_m[:, None] * HEAD_DIM + off_n[None, :]
-    )
-    do = tl.load(
-        DO + off_hz * HEAD_DIM * N_CTX + off_m[:, None] * HEAD_DIM + off_n[None, :]
-    ).to(tl.float32)
+    offsets = (off_hz.to(tl.int64) * N_CTX + off_m[:, None]) * HEAD_DIM + off_n[None, :]
+    o = tl.load(O + offsets)
+    do = tl.load(DO + offsets).to(tl.float32)
+    k = tl.load(K + offsets).to(tl.float32)
+    tl.store(ScaledK + offsets, k * key_scale)
     delta = tl.sum(o * do, axis=1)
     # write-back
     tl.store(Delta + off_hz * N_CTX + off_m, delta)
@@ -2336,7 +2337,6 @@ def _attn_bwd(
     BLOCK_N1: tl.constexpr,  #
     BLOCK_M2: tl.constexpr,  #
     BLOCK_N2: tl.constexpr,  #
-    BLK_SLICE_FACTOR: tl.constexpr,  #
     HEAD_DIM: tl.constexpr,
 ):
     LN2: tl.constexpr = 0.6931471824645996  # = ln(2)
@@ -2368,7 +2368,6 @@ def _attn_bwd(
     start_n = pid * BLOCK_N1
     start_m = start_n
 
-    MASK_BLOCK_M1: tl.constexpr = BLOCK_M1 // BLK_SLICE_FACTOR
     offs_n = start_n + tl.arange(0, BLOCK_N1)
 
     dv = tl.zeros([BLOCK_N1, HEAD_DIM], dtype=tl.float32)
@@ -2378,7 +2377,7 @@ def _attn_bwd(
     k = tl.load(K + offs_n[:, None] * stride_tok + offs_k[None, :] * stride_d)
     v = tl.load(V + offs_n[:, None] * stride_tok + offs_k[None, :] * stride_d)
 
-    num_steps = BLOCK_N1 // MASK_BLOCK_M1
+    num_steps = BLOCK_N1 // BLOCK_M1
 
     dk, dv = _attn_bwd_dkdv(
         dk,
@@ -2394,7 +2393,7 @@ def _attn_bwd(
         stride_d,  #
         H,
         N_CTX,  #
-        MASK_BLOCK_M1,
+        BLOCK_M1,
         BLOCK_N1,
         HEAD_DIM,  #
         start_n,
@@ -2403,7 +2402,7 @@ def _attn_bwd(
         MASK=True,  #
     )
 
-    start_m += num_steps * MASK_BLOCK_M1
+    start_m += num_steps * BLOCK_M1
     num_steps = (N_CTX - start_m) // BLOCK_M1
 
     # Compute dK and dV for non-masked blocks.
@@ -2442,7 +2441,6 @@ def _attn_bwd(
     start_m = pid * BLOCK_M2
     end_n = start_m + BLOCK_M2
 
-    MASK_BLOCK_N2: tl.constexpr = BLOCK_N2 // BLK_SLICE_FACTOR
     offs_m = start_m + tl.arange(0, BLOCK_M2)
 
     q = tl.load(Q + offs_m[:, None] * stride_tok + offs_k[None, :] * stride_d)
@@ -2457,7 +2455,7 @@ def _attn_bwd(
     # but inside each call to _attn_bwd_dq, from left to right), but that's
     # not due to anything important.  I just wanted to reuse the loop
     # structure for dK & dV above as much as possible.
-    num_steps = BLOCK_M2 // MASK_BLOCK_N2
+    num_steps = BLOCK_M2 // BLOCK_N2
     dq = _attn_bwd_dq(
         dq,
         q,
@@ -2471,14 +2469,14 @@ def _attn_bwd(
         H,
         N_CTX,  #
         BLOCK_M2,
-        MASK_BLOCK_N2,
+        BLOCK_N2,
         HEAD_DIM,  #
         start_m,
-        end_n - num_steps * MASK_BLOCK_N2,
+        end_n - num_steps * BLOCK_N2,
         num_steps,  #
         MASK=True,  #
     )
-    end_n -= num_steps * MASK_BLOCK_N2
+    end_n -= num_steps * BLOCK_N2
     # stage 2
     num_steps = end_n // BLOCK_N2
     dq = _attn_bwd_dq(
@@ -2795,18 +2793,18 @@ class _attention_opt(torch.autograd.Function):
         PRE_BLOCK = 128
         NUM_WARPS, NUM_STAGES = 4, 5
         BLOCK_M1, BLOCK_N1, BLOCK_M2, BLOCK_N2 = 32, 128, 128, 32
-        BLK_SLICE_FACTOR = 2
         RCP_LN2 = 1.4426950408889634  # = 1.0 / ln(2)
-        arg_k = k
-        arg_k = arg_k * (ctx.sm_scale * RCP_LN2)
-        PRE_BLOCK = 128
+        scaled_k = torch.empty_like(k)
         assert N_CTX % PRE_BLOCK == 0
         pre_grid = (N_CTX // PRE_BLOCK, BATCH * N_HEAD)
         delta = torch.empty_like(M)
         _attn_bwd_preprocess[pre_grid](
             o,
             do,  #
-            delta,  #
+            delta,
+            k,
+            scaled_k,
+            ctx.sm_scale * RCP_LN2,
             BATCH,
             N_HEAD,
             N_CTX,  #
@@ -2816,7 +2814,7 @@ class _attention_opt(torch.autograd.Function):
         grid = (N_CTX // BLOCK_N1, 1, BATCH * N_HEAD)
         _attn_bwd[grid](
             q,
-            arg_k,
+            scaled_k,
             v,
             ctx.sm_scale,
             do,
@@ -2835,7 +2833,6 @@ class _attention_opt(torch.autograd.Function):
             BLOCK_N1=BLOCK_N1,  #
             BLOCK_M2=BLOCK_M2,
             BLOCK_N2=BLOCK_N2,  #
-            BLK_SLICE_FACTOR=BLK_SLICE_FACTOR,  #
             HEAD_DIM=ctx.HEAD_DIM,  #
             num_warps=NUM_WARPS,  #
             num_stages=NUM_STAGES,  #
