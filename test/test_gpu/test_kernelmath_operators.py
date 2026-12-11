@@ -4,6 +4,8 @@ import torch
 import torch.nn.functional as F
 from tritonbench.operators.gdpa.triton_autows import triton_autows_gdpa
 from tritonbench.operators.jagged_softmax.operator import Operator as JaggedSoftmax
+from tritonbench.operators.rms_norm.fused_triton import rms_norm
+from tritonbench.operators.rms_norm.operator import LlamaRMSNorm
 
 
 class KernelmathOperatorsTest(unittest.TestCase):
@@ -51,3 +53,27 @@ class KernelmathOperatorsTest(unittest.TestCase):
         out = JaggedSoftmax.triton_jagged_softmax_tile(None, x, 3, 7, 8, 0.0)()
         ref = torch.cat([chunk.softmax(0) for chunk in values.split(lengths)])
         torch.testing.assert_close(out, ref)
+
+    def test_rmsnorm_cast_order(self):
+        torch.manual_seed(9)
+        for dtype in (torch.float16, torch.bfloat16):
+            for strided in (True, False):
+                with self.subTest(dtype=dtype, strided=strided):
+                    x = (
+                        torch.randn(
+                            (127, 17) if strided else (17, 127),
+                            device="cuda",
+                            dtype=dtype,
+                        )
+                        * 300
+                    )
+                    x = (x.T if strided else x).requires_grad_()
+                    ref = LlamaRMSNorm(127, eps=1e-5).to(device=x.device, dtype=dtype)
+                    y = rms_norm(x, (127,), ref.weight, 1e-5)
+                    gold = ref(x)
+                    gradient = torch.randn_like(y)
+                    want = torch.autograd.grad(gold, (x, ref.weight), gradient)
+                    got = torch.autograd.grad(y, (x, ref.weight), gradient)
+                    torch.testing.assert_close(y, gold)
+                    for a, b in zip(got, want, strict=True):
+                        torch.testing.assert_close(a, b, rtol=0.02, atol=0.01)
