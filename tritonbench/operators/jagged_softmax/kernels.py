@@ -220,3 +220,38 @@ def triton_jagged_softmax_kernel_variable_length_loop_buffer_then_sum(
         output = tl.fdiv(tl.exp(input - buffer_max), buffer_exp_sum)
 
         tl.store(output_ptr + idxs, output, mask=mask)
+
+
+@triton.jit
+def jagged_softmax_tile(
+    X, Offsets, Y, M: tl.constexpr, ROWS: tl.constexpr, COLS: tl.constexpr
+):
+    tile = tl.program_id(0)
+    batch = tile // tl.cdiv(M, COLS)
+    cols = (tile % tl.cdiv(M, COLS)) * COLS + tl.arange(0, COLS)
+    start = tl.load(Offsets + batch).to(tl.int64)
+    length = tl.load(Offsets + batch + 1) - start
+    rows = tl.arange(0, ROWS)
+    indices = (start + rows[:, None]) * M + cols[None, :]
+    live = (rows[:, None] < length) & (cols[None, :] < M)
+    x = tl.load(X + indices, live, -float("inf")).to(tl.float32)
+    peak = tl.max(x, 0)
+    for offset in range(ROWS, length, ROWS):
+        mask = (offset + rows[:, None] < length) & (cols[None, :] < M)
+        tail = tl.load(X + indices + offset * M, mask, -float("inf")).to(tl.float32)
+        peak = tl.maximum(peak, tl.max(tail, 0))
+    p = tl.exp(x - peak[None, :])
+    total = tl.sum(p, 0)
+    for offset in range(ROWS, length, ROWS):
+        mask = (offset + rows[:, None] < length) & (cols[None, :] < M)
+        tail = tl.load(X + indices + offset * M, mask, -float("inf")).to(tl.float32)
+        total += tl.sum(tl.exp(tail - peak[None, :]), 0)
+    tl.store(Y + indices, p / total[None, :], live)
+    for offset in range(ROWS, length, ROWS):
+        mask = (offset + rows[:, None] < length) & (cols[None, :] < M)
+        tail = tl.load(X + indices + offset * M, mask, -float("inf")).to(tl.float32)
+        tl.store(
+            Y + indices + offset * M,
+            tl.exp(tail - peak[None, :]) / total[None, :],
+            mask,
+        )
