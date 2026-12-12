@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import torch
 from benchmarks.common import post_run_callback
 from tritonbench.operators import load_opbench_by_name
 from tritonbench.operators_collection import list_operators_by_collection
@@ -41,6 +42,59 @@ class TestTritonbenchCpu(unittest.TestCase):
         self.assertIn("torch_compile_layer_norm-accuracy", headers)
         # accuracy metric should be True in the table
         self.assertEqual(True, table[0][-1])
+
+    def test_cpu_gdn_fwd_h_tflops(self):
+        # tflops goes through Operator.flops, which counts flops with FlopCounterMode.
+        gdn_op = self._get_test_op(
+            "gdn_fwd_h",
+            extra_args=[
+                "--only",
+                "eager",
+                "--metrics",
+                "latency,tflops",
+                "--num-inputs",
+                "1",
+                "--batch",
+                "1",
+                "--n-heads",
+                "2",
+                "--seq-len",
+                "128",
+                "--chunk-size",
+                "64",
+                "--d-head",
+                "16",
+                "--expand-v",
+                "1",
+            ],
+        )
+        gdn_op.run()
+        headers, table = gdn_op.output._table()
+        self.assertGreater(table[0][headers.index("eager-tflops")], 0)
+
+    def test_cpu_mamba2_chunk_state_unaligned_seq_len(self):
+        # seq_len is not a multiple of chunk_size, so the reference pads its inputs.
+        from tritonbench.operators.mamba2_chunk_state.operator import (
+            torch_chunk_state_fwd,
+        )
+
+        batch, seq_len, nheads, ngroups, dhead, dstate = 1, 100, 2, 1, 4, 4
+        chunk_size, nchunks = 64, 2
+        pad = nchunks * chunk_size - seq_len
+        torch.manual_seed(0)
+        B = torch.rand(batch, seq_len, ngroups, dstate)
+        x = torch.rand(batch, seq_len, nheads, dhead)
+        dt = torch.rand(batch, nheads, nchunks, chunk_size)
+        dA_cumsum = torch.rand(batch, nheads, nchunks, chunk_size)
+        out = torch_chunk_state_fwd(B, x, dt, dA_cumsum)
+        # The same inputs, zero-padded by hand, must give the same states.
+        expected = torch_chunk_state_fwd(
+            torch.nn.functional.pad(B, (0, 0, 0, 0, 0, pad)),
+            torch.nn.functional.pad(x, (0, 0, 0, 0, 0, pad)),
+            dt,
+            dA_cumsum,
+        )
+        torch.testing.assert_close(out, expected)
 
     def test_cpu_metric_x_only_true(
         self,

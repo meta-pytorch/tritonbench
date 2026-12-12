@@ -9,6 +9,7 @@ from itertools import chain
 from typing import Any, Callable, Generator, List, Optional
 
 import torch
+from torch.utils.flop_counter import FlopCounterMode
 from tritonbench.utils.input import input_filter
 from tritonbench.utils.python_utils import try_import
 from tritonbench.utils.triton_op import (
