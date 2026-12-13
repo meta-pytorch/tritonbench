@@ -56,8 +56,9 @@ MIN_SAMPLES_FOR_SHAPIRO = 3
 _NORMAL = statistics.NormalDist()
 
 
-def _norm_cdf(x: float) -> float:
-    return _NORMAL.cdf(x)
+def _norm_sf(x: float) -> float:
+    # Subtracting the CDF from one loses small, representable tail probabilities.
+    return 0.5 * math.erfc(x / math.sqrt(2.0))
 
 
 def _norm_ppf(p: float) -> float:
@@ -242,13 +243,13 @@ def shapiro_wilk(samples: Sequence[float]) -> Optional[Tuple[float, float]]:
         y = -math.log(gamma - math.log1p(-w))
         mu = _poly(_SW_C3, n)
         sigma = math.exp(_poly(_SW_C4, n))
-        p = 1.0 - _norm_cdf((y - mu) / sigma)
+        p = _norm_sf((y - mu) / sigma)
     else:
         u = math.log(n)
         y = math.log1p(-w)
         mu = _poly(_SW_C5, u)
         sigma = math.exp(_poly(_SW_C6, u))
-        p = 1.0 - _norm_cdf((y - mu) / sigma)
+        p = _norm_sf((y - mu) / sigma)
 
     return w, min(max(p, 0.0), 1.0)
 
@@ -516,7 +517,7 @@ def mann_whitney_u(
     # Continuity correction, applied toward the mean.
     corrected = max(abs(diff) - 0.5, 0.0)
     z = corrected / math.sqrt(variance)
-    p = 2.0 * (1.0 - _norm_cdf(z))
+    p = 2.0 * _norm_sf(z)
     return u_a, min(max(p, 0.0), 1.0), rank_biserial
 
 
