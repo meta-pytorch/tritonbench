@@ -8,6 +8,7 @@ from unittest import mock
 from benchmarks.common import backend_failures, entry_modes, post_run_callback
 from tritonbench.operators import load_opbench_by_name
 from tritonbench.operators_collection import list_operators_by_collection
+from tritonbench.utils.env_utils import is_fbcode
 from tritonbench.utils.parser import get_parser
 from tritonbench.utils.triton_op import BenchmarkOperatorMetrics
 
@@ -43,6 +44,37 @@ class TestTritonbenchCpu(unittest.TestCase):
         self.assertIn("torch_compile_layer_norm-accuracy", headers)
         # accuracy metric should be True in the table
         self.assertEqual(True, table[0][-1])
+
+    @unittest.skipUnless(is_fbcode(), "fused_matmul_layernorm is internal-only")
+    def test_cpu_fused_matmul_layernorm_in_bf16(self):
+        # bf16 must leave the LayerNorm parameters fp32: the references
+        # normalize the fp32 matmul output, and F.layer_norm rejects a bf16
+        # weight next to it.
+        op = self._get_test_op(
+            "fused_matmul_layernorm",
+            extra_args=[
+                "--precision",
+                "bf16",
+                "--only",
+                "unfused_pytorch,inductor",
+                "--metrics",
+                "latency",
+                "--num-inputs",
+                "1",
+                "--M",
+                "256",
+                "--K",
+                "64",
+                "--N",
+                "512",
+            ],
+        )
+        op.run()
+        headers, table = op.output._table()
+        row = dict(zip(headers, table[0]))
+        # A backend that raised has its error message in place of the latency.
+        self.assertNotIsInstance(row["unfused_pytorch-latency"], str)
+        self.assertNotIsInstance(row["inductor-latency"], str)
 
     def test_cpu_metric_x_only_true(
         self,
