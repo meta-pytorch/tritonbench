@@ -73,54 +73,22 @@ class Operator(BenchmarkOperator):
         self, x: torch.Tensor, B: int, M: int, seqlen: int, sparsity: float
     ):
         def _inner():
-            padded_values = torch.ops.aten._jagged_to_padded_dense_forward(
-                x.values(),
-                [x.offsets()],
-                max_lengths=[seqlen],  # max length of ragged dimension
+            values = x.values()
+            offsets = x.offsets()
+            lengths = offsets.diff()
+            batch = torch.arange(lengths.numel(), device=values.device)
+            row_batch = batch.repeat_interleave(lengths, output_size=values.size(0))
+            acc = values.float() if values.element_size() < 4 else values
+
+            def segment_mean(rows):
+                return torch.segment_reduce(rows, "sum", offsets=offsets) / lengths
+
+            variance, mean = torch.var_mean(acc, dim=1, correction=0)
+            center = segment_mean(mean)[row_batch]
+            scale = torch.rsqrt(
+                segment_mean(variance + (mean - center).square()) + EPSILON
             )
-            padded_mask_values = torch.ops.aten._jagged_to_padded_dense_forward(
-                torch.ones((x.values().shape[0], 1), device=x.device, dtype=x.dtype),
-                [x.offsets()],
-                max_lengths=[seqlen],  # max length of ragged dimension
-            ).expand(
-                (-1, -1, x.shape[2])
-            )  # mask elements outside of the ragged dimension
-
-            ragged_lengths = (
-                x.offsets().diff().unsqueeze(1).unsqueeze(1) * padded_values.shape[2]
-            )  # ragged dim * inner dim, since we sum over dims (1, 2)
-
-            mean = (
-                torch.sum(
-                    padded_values,
-                    dim=(1, 2),
-                    keepdim=True,
-                )
-                / ragged_lengths
-            )  # a sum over (1, 2) ensures layer norm, whereas a sum over (1) would be an instance norm
-
-            padded_normalized = (
-                (padded_values - mean) * padded_mask_values
-            )  # mask elements outside of the ragged dimension size for correct variance calculation
-
-            variance = (
-                torch.sum(
-                    torch.square(padded_normalized),
-                    dim=(1, 2),
-                    keepdim=True,
-                )
-                / ragged_lengths
-            )  # a sum over (1, 2) ensures layer norm, whereas a sum over (1) would be an instance norm
-
-            padded_layer_norm = padded_normalized / torch.sqrt(variance + EPSILON)
-
-            return torch.ops.aten._padded_dense_to_jagged_forward(
-                padded_layer_norm,
-                [x.offsets()],
-                total_L=x.values().shape[
-                    0
-                ],  # providing this parameter helps avoid a GPU/CPU sync
-            )
+            return ((acc - center[:, None]) * scale[row_batch, None]).to(values.dtype)
 
         return _inner
 

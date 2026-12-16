@@ -18,209 +18,46 @@ def _fast_gelu(x):
     return 0.5 * x * (1.0 + tanh_inner)
 
 
-@triton.jit
-def _gdpa_kv_step(
-    q,
-    desc_k,
-    desc_v,
-    offset_y,
-    start_n,
-    qk_scale,
-    acc,
-    BLOCK_N: tl.constexpr,
-    dtype: tl.constexpr,
-):
-    start_n = tl.multiple_of(start_n, BLOCK_N)
-
-    k = desc_k.load([offset_y + start_n, 0])
-    # Triton TR011: explicit TF32 policy keeps tensor-core behavior stable.
-    qk = tl.dot(q, k.T, allow_tf32=True) * qk_scale
-    p = _fast_gelu(qk)
-
-    v = desc_v.load([offset_y + start_n, 0])
-    # Triton TR011: explicit TF32 policy keeps tensor-core behavior stable.
-    acc = tl.dot(p.to(dtype), v, acc, allow_tf32=True)
-    return acc
-
-
 # Triton TR001: this coverage backend intentionally keeps a fixed config while
 # follow-up reliability work covers the failed num_stages=3 and num_warps=8
 # variants from the original AutoWS investigation.
 @triton.jit
 def _autows_gdpa_fwd_kernel(  # noqa: TR001
-    desc_q,
-    desc_k,
-    desc_v,
-    desc_o,
-    qk_scale,
-    N_CTX: tl.constexpr,
-    HEAD_DIM: tl.constexpr,
+    Q,
+    K,
+    V,
+    O,
+    Q_offsets,
+    K_offsets,
+    q_rows,
+    kv_rows,
+    HEADS: tl.constexpr,
+    DIM: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
-    out_dtype: tl.constexpr,
 ):
-    start_m = tl.program_id(0)
-    off_hz = tl.program_id(1)
-
-    offset_y = off_hz * N_CTX
-    qo_offset_y = offset_y + start_m * BLOCK_M
-
-    q = desc_q.load([qo_offset_y, 0])
-    acc = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
-
-    for start_n in tl.range(0, N_CTX, BLOCK_N, warp_specialize=True):
-        acc = _gdpa_kv_step(
-            q,
-            desc_k,
-            desc_v,
-            offset_y,
-            start_n,
-            qk_scale,
-            acc,
-            BLOCK_N,
-            out_dtype,
-        )
-
-    desc_o.store([qo_offset_y, 0], acc.to(out_dtype))
-
-
-def _triton_dtype(tensor: torch.Tensor):
-    return getattr(tl, str(tensor.dtype).split(".")[1])
-
-
-def _round_up(value: int, block: int) -> int:
-    return ((value + block - 1) // block) * block
-
-
-def _pack_jagged(
-    values: torch.Tensor,
-    offsets: torch.Tensor,
-    batch: int,
-    dense_seq_len: int,
-) -> torch.Tensor:
-    total_seq, heads, head_dim = values.shape
-    packed = torch.zeros(
-        (batch, heads, dense_seq_len, head_dim),
-        dtype=values.dtype,
-        device=values.device,
-    )
-    for batch_idx in range(batch):
-        start = int(offsets[batch_idx].item())
-        end = int(offsets[batch_idx + 1].item())
-        seq_len = end - start
-        if seq_len > 0:
-            packed[batch_idx, :, :seq_len, :] = values[start:end].transpose(0, 1)
-    return packed
-
-
-def _unpack_jagged(
-    values: torch.Tensor,
-    offsets: torch.Tensor,
-    total_seq: int,
-) -> torch.Tensor:
-    batch, heads, _dense_seq_len, head_dim = values.shape
-    unpacked = torch.empty(
-        (total_seq, heads, head_dim),
-        dtype=values.dtype,
-        device=values.device,
-    )
-    for batch_idx in range(batch):
-        start = int(offsets[batch_idx].item())
-        end = int(offsets[batch_idx + 1].item())
-        seq_len = end - start
-        if seq_len > 0:
-            unpacked[start:end] = values[batch_idx, :, :seq_len, :].transpose(0, 1)
-    return unpacked
-
-
-def _autows_gdpa_dense_fwd(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    *,
-    block_m: int,
-    block_n: int,
-    num_warps: int,
-    num_stages: int,
-) -> torch.Tensor:
-    if not hasattr(triton, "knobs"):
-        raise NotImplementedError("triton_autows_gdpa requires Meta Triton")
-
-    batch, heads, seq_len, head_dim = q.shape
-    if k.shape != q.shape or v.shape != q.shape:
-        raise NotImplementedError("triton_autows_gdpa requires matching Q/K/V")
-    if head_dim != 128:
-        raise NotImplementedError("triton_autows_gdpa currently supports D=128")
-    if seq_len % block_m != 0 or seq_len % block_n != 0:
-        raise NotImplementedError(
-            "triton_autows_gdpa requires padded sequence length to be a multiple "
-            f"of BLOCK_M={block_m} and BLOCK_N={block_n}"
-        )
-
-    q = q.contiguous()
-    k = k.contiguous()
-    v = v.contiguous()
-    o = torch.empty_like(q)
-
-    q2 = q.view(batch * heads * seq_len, head_dim)
-    k2 = k.view(batch * heads * seq_len, head_dim)
-    v2 = v.view(batch * heads * seq_len, head_dim)
-    o2 = o.view(batch * heads * seq_len, head_dim)
-
-    desc_q = TensorDescriptor(
-        q2,
-        shape=[batch * heads * seq_len, head_dim],
-        strides=[head_dim, 1],
-        block_shape=[block_m, head_dim],
-    )
-    desc_k = TensorDescriptor(
-        k2,
-        shape=[batch * heads * seq_len, head_dim],
-        strides=[head_dim, 1],
-        block_shape=[block_n, head_dim],
-    )
-    desc_v = TensorDescriptor(
-        v2,
-        shape=[batch * heads * seq_len, head_dim],
-        strides=[head_dim, 1],
-        block_shape=[block_n, head_dim],
-    )
-    desc_o = TensorDescriptor(
-        o2,
-        shape=[batch * heads * seq_len, head_dim],
-        strides=[head_dim, 1],
-        block_shape=[block_m, head_dim],
-    )
-
-    def alloc_fn(size: int, _alignment: int, _stream) -> torch.Tensor:
-        return torch.empty(size, device=q.device, dtype=torch.int8)
-
-    triton.set_allocator(alloc_fn)
-
-    grid = (triton.cdiv(seq_len, block_m), batch * heads, 1)
-
-    assert triton.knobs.nvidia.use_meta_ws, (
-        "triton_autows_gdpa requires TRITON_USE_META_WS=1"
-    )
-    assert triton.knobs.nvidia.disable_wsbarrier_reorder, (
-        "triton_autows_gdpa currently requires TRITON_DISABLE_WSBARRIER_REORDER=1"
-    )
-    # TODO: Tune max registers across partitions.
-    _autows_gdpa_fwd_kernel[grid](
-        desc_q,
-        desc_k,
-        desc_v,
-        desc_o,
-        1.0,
-        N_CTX=seq_len,
-        HEAD_DIM=head_dim,
-        BLOCK_M=block_m,
-        BLOCK_N=block_n,
-        out_dtype=_triton_dtype(q),
-        num_warps=num_warps,
-        num_stages=num_stages,
-    )
-    return o
+    hz = tl.program_id(1)
+    z = hz // HEADS
+    column = hz % HEADS * DIM
+    qb = tl.clamp(tl.load(Q_offsets + z), 0, q_rows).to(tl.int32)
+    qe = tl.clamp(tl.load(Q_offsets + z + 1), 0, q_rows).to(tl.int32)
+    kb = tl.clamp(tl.load(K_offsets + z), 0, kv_rows).to(tl.int32)
+    ke = tl.clamp(tl.load(K_offsets + z + 1), 0, kv_rows).to(tl.int32)
+    for m in range(tl.program_id(0) * BLOCK_M, qe - qb, tl.num_programs(0) * BLOCK_M):
+        q = Q.load([qb + m, column])
+        acc = tl.full((BLOCK_M, DIM), 0, tl.float32)
+        for n in tl.range(0, ke - kb, BLOCK_N, warp_specialize=True):
+            valid = n + tl.arange(0, BLOCK_N) < ke - kb
+            k = K.load([kb + n, column])
+            v = V.load([kb + n, column])
+            k = tl.where(valid[:, None], k, 0)
+            v = tl.where(valid[:, None], v, 0)
+            scores = tl.dot(q, k.T, allow_tf32=True)
+            prob = _fast_gelu(scores).to(k.dtype)
+            acc = tl.dot(prob, v, acc, allow_tf32=True)
+        row = (qb + m).to(tl.int64) + tl.arange(0, BLOCK_M)
+        offsets = row[:, None] * (HEADS * DIM) + column + tl.arange(0, DIM)[None, :]
+        tl.store(O + offsets, acc, row[:, None] < qe)
 
 
 def triton_autows_gdpa(
@@ -250,22 +87,55 @@ def triton_autows_gdpa(
     if query.shape[1:] != key.shape[1:] or query.shape[1:] != value.shape[1:]:
         raise NotImplementedError("triton_autows_gdpa requires matching H/D")
 
+    if not hasattr(triton, "knobs"):
+        raise NotImplementedError("triton_autows_gdpa requires Meta Triton")
+    if query.shape[-1] != 128:
+        raise NotImplementedError("triton_autows_gdpa currently supports D=128")
+    assert triton.knobs.nvidia.use_meta_ws
+    assert triton.knobs.nvidia.disable_wsbarrier_reorder
+    if (
+        query_offset.ndim != 1
+        or key_offset.ndim != 1
+        or key_offset.numel() < query_offset.numel()
+        or (query.numel() and query_offset.numel() < 2)
+    ):
+        raise ValueError("Expected query and key prefix-sum offsets for every sequence")
+    q, k, v = (
+        x.contiguous()
+        if x.data_ptr() % 16 == 0
+        else x.clone(memory_format=torch.contiguous_format)
+        for x in (query, key, value)
+    )
+    out = torch.empty_like(q)
+    if not q.numel():
+        return out
+    kv_rows = min(k.shape[0], v.shape[0])
+    if not kv_rows:
+        return out.zero_()
     batch = query_offset.numel() - 1
-    dense_seq_len = _round_up(max(max_seq_len_q, max_seq_len_kv), max(block_m, block_n))
+    heads, dim = q.shape[1:]
 
-    q = _pack_jagged(query, query_offset, batch, dense_seq_len)
-    k = _pack_jagged(key, key_offset, batch, dense_seq_len)
-    v = _pack_jagged(value, key_offset, batch, dense_seq_len)
-    dense_out = _autows_gdpa_dense_fwd(
-        q,
-        k,
-        v,
-        block_m=block_m,
-        block_n=block_n,
+    def descriptor(x, rows):
+        return TensorDescriptor.from_tensor(x.flatten(1), [rows, dim])
+
+    query_tiles = max(1, triton.cdiv(min(max_seq_len_q, q.shape[0]), block_m))
+    _autows_gdpa_fwd_kernel[(query_tiles, batch * heads)](
+        descriptor(q, block_m),
+        descriptor(k, block_n),
+        descriptor(v, block_n),
+        out,
+        query_offset.to(q.device).contiguous(),
+        key_offset.to(q.device).contiguous(),
+        q.shape[0],
+        kv_rows,
+        heads,
+        dim,
+        block_m,
+        block_n,
         num_warps=num_warps,
         num_stages=num_stages,
     )
-    return _unpack_jagged(dense_out, query_offset, query.shape[0])
+    return out
 
 
 # Triton TR001: this coverage backend intentionally keeps a fixed config; it is

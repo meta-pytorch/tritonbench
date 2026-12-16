@@ -159,7 +159,7 @@ with try_import("HAS_TLX_OPS_FA"):
     )
 try:
     HAS_TRITON_AUTOWS_FA = True
-    from triton.language.extra.tlx.tutorials.fused_attention_ws_device_tma import (
+    from triton.tutorials.fused_attention_ws_device_tma import (
         attention as autows_blackwell,
     )
 except Exception:
@@ -167,7 +167,7 @@ except Exception:
 
 try:
     HAS_TRITON_AUTOWS_FA_DP = True
-    from triton.language.extra.tlx.tutorials.fused_attention_ws_device_tma_dp import (
+    from triton.tutorials.fused_attention_ws_device_tma_dp import (
         attention as autows_blackwell_dp,
     )
 except Exception:

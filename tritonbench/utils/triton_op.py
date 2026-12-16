@@ -1786,6 +1786,15 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
 
         return grads
 
+    def _with_cutracer_hint(self, message: str) -> str:
+        if self.device != "cuda":
+            return message
+        return (
+            f"{message}\nDebug with CUTracer: if results vary for the same input, "
+            "check for data races; for repeatable mismatches, trace register or memory values. "
+            "See https://github.com/facebookexperimental/CUTracer/blob/main/docs/Analyses.md"
+        )
+
     def _check_gradients(self, grads, baseline_grads, mode=""):
         """Helper to check gradients between two sets of tensors.
 
@@ -1830,7 +1839,9 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                     baseline_grad,
                     rtol=self.tb_args.rtol,
                     atol=self.tb_args.atol,
-                    msg=f"{prefix}Gradient mismatch for tensor {i} with shape {grad.shape}",
+                    msg=self._with_cutracer_hint(
+                        f"{prefix}Gradient mismatch for tensor {i} with shape {grad.shape}"
+                    ),
                 )
 
         # Ensure at least one tensor has a gradient
@@ -1888,8 +1899,10 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                 except AssertionError:
                     # Outside tolerance - determinism check failed
                     logger.error(
-                        f"Determinism check failed on run {run_idx + 1}/{num_runs}: "
-                        f"Output differs beyond accuracy tolerance"
+                        self._with_cutracer_hint(
+                            f"Determinism check failed on run {run_idx + 1}/{num_runs}: "
+                            "Output differs beyond accuracy tolerance"
+                        )
                     )
                     return DeterminismResult.FAIL
 
@@ -1951,7 +1964,9 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                     # Bitwise comparison: exact equality, no tolerance
                     if not torch.equal(output, baseline_output):
                         raise AssertionError(
-                            "Bitwise comparison failed: outputs are not exactly equal"
+                            self._with_cutracer_hint(
+                                "Bitwise comparison failed: outputs are not exactly equal"
+                            )
                         )
                 else:
                     torch.testing.assert_close(
@@ -1959,6 +1974,7 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                         baseline_output,
                         rtol=self.tb_args.rtol,
                         atol=self.tb_args.atol,
+                        msg=self._with_cutracer_hint,
                     )
             elif self.mode == Mode.BWD:
                 # Get tensors with gradients from both implementations
@@ -1994,7 +2010,9 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                         # Bitwise comparison: exact equality, no tolerance
                         if not torch.equal(fwd_output, baseline_fwd_output):
                             raise AssertionError(
-                                "Bitwise comparison failed: forward outputs are not exactly equal"
+                                self._with_cutracer_hint(
+                                    "Bitwise comparison failed: forward outputs are not exactly equal"
+                                )
                             )
                     else:
                         torch.testing.assert_close(
@@ -2002,6 +2020,7 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                             baseline_fwd_output,
                             rtol=self.tb_args.rtol,
                             atol=self.tb_args.atol,
+                            msg=self._with_cutracer_hint,
                         )
 
                     # Check backward gradients using helper
@@ -2021,7 +2040,9 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                     # Bitwise comparison: exact equality, no tolerance
                     if not torch.equal(output, baseline_output):
                         raise AssertionError(
-                            "Bitwise comparison failed: outputs are not exactly equal"
+                            self._with_cutracer_hint(
+                                "Bitwise comparison failed: outputs are not exactly equal"
+                            )
                         )
                 else:
                     torch.testing.assert_close(
@@ -2029,6 +2050,7 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                         baseline_output,
                         rtol=self.tb_args.rtol,
                         atol=self.tb_args.atol,
+                        msg=self._with_cutracer_hint,
                     )
             return True
         except Exception as e:
