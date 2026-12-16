@@ -51,14 +51,19 @@ def check_accuracy(op, fn, baseline_fn):
             if output is None or expected is None:
                 assert output is None and expected is None
                 continue
-            assert torch.isfinite(output).all() and torch.isfinite(expected).all()
+            assert torch.isfinite(output).all(), op._with_cutracer_hint(
+                "Output contains non-finite values"
+            )
+            assert torch.isfinite(expected).all()
             rel = (
                 0.05
                 if op.name == "addmm"
                 else (0.008 if expected.dtype == torch.bfloat16 else 0.001)
             )
             if op.tb_args.bitwise:
-                assert torch.equal(output, expected)
+                assert torch.equal(output, expected), op._with_cutracer_hint(
+                    "Bitwise comparison failed: outputs are not exactly equal"
+                )
             else:
                 requested_rtol, requested_atol = op._tlx_requested_tolerances
                 rtol = rel if requested_rtol is None else requested_rtol
@@ -67,7 +72,9 @@ def check_accuracy(op, fn, baseline_fn):
                     if requested_atol is None
                     else requested_atol
                 )
-                torch.testing.assert_close(output, expected, rtol=rtol, atol=atol)
+                torch.testing.assert_close(
+                    output, expected, rtol=rtol, atol=atol, msg=op._with_cutracer_hint
+                )
         return True
     except AssertionError as error:
         logger.warning("TLX L1 accuracy check failed: %s", error)
