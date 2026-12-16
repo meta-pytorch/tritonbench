@@ -3,11 +3,13 @@ import logging
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from benchmarks.common import backend_failures, entry_modes, post_run_callback
 from tritonbench.operators import load_opbench_by_name
 from tritonbench.operators_collection import list_operators_by_collection
 from tritonbench.utils.parser import get_parser
+from tritonbench.utils.triton_op import BenchmarkOperatorMetrics
 
 
 class TestTritonbenchCpu(unittest.TestCase):
@@ -240,6 +242,17 @@ class TestTritonbenchCpu(unittest.TestCase):
                         "unsupported": False,
                     },
                 ],
+            )
+
+    def test_compile_time_without_a_measurement_is_empty(self):
+        # A compile-time run that measured nothing leaves compile time empty
+        # instead of failing the backend's other metrics.
+        test_op = self._get_test_op()
+        metrics = BenchmarkOperatorMetrics(walltime=1.0)
+        with mock.patch("tritonbench.operators.op_task.OpTask") as op_task:
+            op_task.return_value.get_attribute.return_value = None
+            self.assertEqual(
+                test_op.compile_time(0, "test_backend", metrics), (None, None)
             )
 
     def test_cpu_list_operators_by_collection(self):
