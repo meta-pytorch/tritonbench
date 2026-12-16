@@ -6,19 +6,17 @@
 
 """Import shim for the HSTU cross-attention backward kernel.
 
-The kernels live in the Triton tree under
-``third_party/tlx/tutorials/hstu_cross_attn`` and include the generic
-``triton_bw_cross_attention.py`` implementation plus the D120435766 gfx950 TLX
-family in ``tlx_gfx950_cross_attention.py``. They are exposed through the
-installed Triton package as
-``triton.language.extra.tlx.tutorials.hstu_cross_attn`` -- in an OSS checkout via
-a symlink, in a buck build via
-``fbsource//third-party/triton/beta/triton:tlx-hstu-cross-attn-tutorial``.
-It is written as a standalone script rather than a package: it uses
-``sys.path``-relative imports (``import stubs``, ``triton_attention_utils``) and
-gates ``_HSTU_COMPUTE_FOLD`` on an env var read at *import* time. This shim sets
-that env and puts the kernel directory on ``sys.path`` before importing, so the
-operator can just ``from .kernels import xa, BwdVariant``.
+Internal builds carry the kernels in ``fb/`` next to this file: the generic
+``triton_bw_cross_attention.py`` implementation and the TLX reduce_dq kernel it
+imports. Elsewhere they come from a Triton build that still ships
+``third_party/tlx/tutorials/hstu_cross_attn``, exposed as
+``triton.language.extra.tlx.tutorials.hstu_cross_attn``; the D120435766 gfx950
+TLX family (``tlx_gfx950_cross_attention.py``) is only looked up there.
+The kernel module is written as a standalone script rather than a package: it
+uses ``sys.path``-relative imports (``import stubs``, ``triton_attention_utils``)
+and gates ``_HSTU_COMPUTE_FOLD`` on an env var read at *import* time. This shim
+sets that env and puts the kernel directory on ``sys.path`` before importing, so
+the operator can just ``from .kernels import xa, BwdVariant``.
 """
 
 import importlib.util
@@ -34,9 +32,10 @@ os.environ.setdefault("TRITON_ALLOW_NON_CONSTEXPR_GLOBALS", "1")
 
 
 _KERNEL_PACKAGE = "triton.language.extra.tlx.tutorials.hstu_cross_attn"
+_FB_KERNEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fb")
 
 
-def _kernel_dir():
+def _triton_kernel_dir():
     """Resolve the on-disk kernel directory, or None if it is not installed.
 
     Resolved as a module rather than by joining onto ``triton.__file__``: the OSS
@@ -57,14 +56,20 @@ def _kernel_dir():
     return None
 
 
+def _kernel_dir():
+    """The internal copy of the kernels when it is present, else the Triton one."""
+    if os.path.isfile(os.path.join(_FB_KERNEL_DIR, "triton_bw_cross_attention.py")):
+        return _FB_KERNEL_DIR
+    return _triton_kernel_dir()
+
+
 def _load():
     kernel_dir = _kernel_dir()
     if kernel_dir is None or not os.path.isdir(kernel_dir):
         raise ImportError(
-            f"HSTU cross-attention kernels not found: `{_KERNEL_PACKAGE}` is not "
-            "importable. This operator requires a Triton build that ships the tlx "
-            "tutorials (buck: depend on "
-            "fbsource//third-party/triton/beta/triton:tlx-hstu-cross-attn-tutorial)."
+            f"HSTU cross-attention kernels not found: neither {_FB_KERNEL_DIR} nor "
+            f"`{_KERNEL_PACKAGE}` exists. This operator needs the internal copy of "
+            "the kernels or a Triton build that ships the tlx tutorials."
         )
     # The kernel module resolves `stubs` / `triton_attention_utils` relative to
     # its own directory, so it must be importable from sys.path.
@@ -76,7 +81,7 @@ def _load():
 
 
 def _load_gfx950():
-    kernel_dir = _kernel_dir()
+    kernel_dir = _triton_kernel_dir()
     if kernel_dir is None or not os.path.isdir(kernel_dir):
         raise ImportError(f"HSTU cross-attention kernels not found: {_KERNEL_PACKAGE}")
     if kernel_dir not in sys.path:
