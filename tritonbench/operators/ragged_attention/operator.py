@@ -116,7 +116,8 @@ else:
 
 # HSTU self-attention kernels ported to MetaMain2 triton tutorials
 # (third_party/tlx/tutorials/hstu_self_attn), imported like the blackwell FA
-# tutorials. Multi-file port with bare intra-package imports, so add its
+# tutorials. Internal builds load them from a copy in fb/hstu_self_attn.
+# Multi-file port with bare intra-package imports, so add its
 # directory to sys.path and import the two entrypoints by module name:
 #   hstu_self_triton_mha - hammer-template Triton self-attn (fwd+bwd)
 #   hstu_self_tlx_mha     - hammer-template TLX Blackwell self-attn (fwd+bwd)
@@ -126,9 +127,13 @@ try:
     import os as _os
     import sys as _sys
 
-    import triton.language.extra.tlx.tutorials as _tlx_tut
+    _hstu_self_dir = _os.path.join(
+        _os.path.dirname(_os.path.abspath(__file__)), "fb", "hstu_self_attn"
+    )
+    if not _os.path.isdir(_hstu_self_dir):
+        import triton.language.extra.tlx.tutorials as _tlx_tut
 
-    _hstu_self_dir = _os.path.join(list(_tlx_tut.__path__)[0], "hstu_self_attn")
+        _hstu_self_dir = _os.path.join(list(_tlx_tut.__path__)[0], "hstu_self_attn")
     if _os.path.isdir(_hstu_self_dir):
         if _hstu_self_dir not in _sys.path:
             _sys.path.insert(0, _hstu_self_dir)
