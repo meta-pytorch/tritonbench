@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +76,16 @@ class TestTritonbenchCpu(unittest.TestCase):
         # A backend that raised has its error message in place of the latency.
         self.assertNotIsInstance(row["unfused_pytorch-latency"], str)
         self.assertNotIsInstance(row["inductor-latency"], str)
+
+    @unittest.skipUnless(is_fbcode(), "the HSTU kernels are only copied in fbcode")
+    def test_cpu_hstu_cross_attention_bwd_loads_its_kernel_copy(self):
+        operator = load_opbench_by_name("hstu_cross_attention_bwd")
+        module = sys.modules[operator.__module__]
+        self.assertTrue(module.HAS_HSTU_CROSS_ATTN, repr(module.IMPORT_ERROR))
+        self.assertEqual(
+            Path(module.xa.__file__).absolute().parent,
+            Path(module.__file__).absolute().parent / "fb",
+        )
 
     def test_cpu_metric_x_only_true(
         self,
