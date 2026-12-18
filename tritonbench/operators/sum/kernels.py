@@ -25,7 +25,7 @@ def triton_sum_kernel_scalar_result(
 
     # loaded pointers have shape equal to input shape
     x = tl.load(
-        input_ptr + offsets, mask=mask, other=mask
+        input_ptr + offsets, mask=mask, other=0.0
     )  # load input, where the loaded pointers are in the desired input shape
 
     output = tl.sum(x)
@@ -113,7 +113,7 @@ def triton_sum_kernel_1D_result_sum_then_buffer(
             ) + offsets_reduce_dim
             mask = mask_non_reduce_dim[:, None] & mask_reduce_dim
 
-        input = tl.load(input_ptr + idxs, mask=mask, other=mask)
+        input = tl.load(input_ptr + idxs, mask=mask, other=0.0)
 
         buffer += tl.sum(input, axis=dim)
 
@@ -190,7 +190,7 @@ def triton_sum_kernel_1D_result_buffer_then_sum(
             ) + offsets_reduce_dim
             mask = mask_non_reduce_dim[:, None] & mask_reduce_dim
 
-        buffer += tl.load(input_ptr + idxs, mask=mask, other=mask)
+        buffer += tl.load(input_ptr + idxs, mask=mask, other=0.0)
 
     buffer_sum = tl.sum(buffer, axis=dim)
 
