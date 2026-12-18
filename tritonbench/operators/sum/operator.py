@@ -93,13 +93,9 @@ def execute_kernel_scalar_result(x):
 def execute_kernel_1D_result(x, reduce_dim, sum_then_buffer):
     kernel_input = x
     M, N = x.shape
+    non_reduce_dim_len = N if reduce_dim == 0 else M
     grid = lambda meta: (
-        max(
-            triton.cdiv(M, meta["BLOCK_SIZE_REDUCE_DIM"]),
-            triton.cdiv(N, meta["BLOCK_SIZE_NON_REDUCE_DIM"]),
-            triton.cdiv(M, meta["BLOCK_SIZE_NON_REDUCE_DIM"]),
-            triton.cdiv(N, meta["BLOCK_SIZE_REDUCE_DIM"]),
-        ),
+        triton.cdiv(non_reduce_dim_len, meta["BLOCK_SIZE_NON_REDUCE_DIM"]),
     )
     if reduce_dim == 0:
         kernel_output = torch.empty(N, device=x.device, dtype=x.dtype)
