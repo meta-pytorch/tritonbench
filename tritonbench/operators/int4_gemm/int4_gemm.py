@@ -33,6 +33,9 @@ class Operator(BenchmarkOperator):
         # `Group size` and `inner K tiles` are defaults from gpt-fast.
         self.group_size = 32
         self.inner_k_tiles = 8
+        self._unpack_shifts = torch.tensor(
+            [4, 0], dtype=torch.int8, device=self.device
+        ).view(1, 2, 1)
 
     def get_input_iter(self):
         def args(B, L, Dout, Din):
@@ -61,12 +64,12 @@ class Operator(BenchmarkOperator):
     def _matmul_from_packed(self, x_2d, w_int4_packed, K, N):
         w_int8 = w_int4_packed.to(torch.int8)
 
-        # Extract low and high 4-bit values with sign extension for low bits
-        w_lo = ((w_int8 << 4) >> 4).to(torch.bfloat16)  # Sign extend lower 4-bit
-        w_hi = (w_int8 >> 4).to(torch.bfloat16)  # Upper 4-bit
-
-        # Interleave them back to get full K dimension
-        w_unpacked = torch.stack([w_lo, w_hi], dim=1).reshape(K, N)
+        # Sign-extended low nibble at even K, high nibble at odd K
+        w_unpacked = (
+            ((w_int8.unsqueeze(1) << self._unpack_shifts) >> 4)
+            .to(torch.bfloat16)
+            .reshape(K, N)
+        )
 
         # Perform regular matrix multiplication
         return torch.matmul(x_2d, w_unpacked)
