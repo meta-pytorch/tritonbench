@@ -9,6 +9,10 @@ Envs to control the behavior:
 - BASELINE_LOG: The baseline log file to compare with.
 - REGRESSION_THRESHOLD: The regression threshold, default to 10%.
 
+Exit codes of a performance run: 0 for no regression, 1 for a regression, and 125
+(`git bisect` skips the commit) if the benchmark printed no valid average, e.g.
+because the backend failed on some inputs.
+
 Example usage:
 
 CONDA_ENV=triton-bisect CONDA_DIR=$HOME/local/uv_venvs/triton-bisect \
@@ -31,19 +35,29 @@ FUNCTIONAL = bool(int(os.environ["FUNCTIONAL"]))
 REPRO_CMDLINE = os.environ.get("REPRO_CMDLINE", None)
 # baseline log file
 BASELINE_LOG = os.environ.get("BASELINE_LOG", None)
+# the exit code that makes `git bisect run` skip a commit it can't judge
+EXIT_CODE_SKIP = 125
 
 REPO_DIR = Path(__file__).parent.parent.parent
+
+
+def parse_average(last_line) -> float:
+    last_line = last_line.strip()
+    if not last_line:
+        raise ValueError(
+            "the benchmark printed no average, it may have failed on some inputs"
+        )
+    return float(last_line)
 
 
 def get_baseline(baseline_log) -> float:
     with open(baseline_log, "r") as f:
         last_line = f.readlines()[-1]
-    return float(last_line.strip())
+    return parse_average(last_line)
 
 
 def get_current_value(stdout_lines) -> float:
-    last_line = stdout_lines[-1]
-    return float(last_line.strip())
+    return parse_average(stdout_lines[-1] if stdout_lines else "")
 
 
 if __name__ == "__main__":
@@ -84,7 +98,12 @@ if __name__ == "__main__":
     if not rc == 0:
         exit(rc)
     # otherwise, check for the perf regression or accuracy regression
-    current_value = get_current_value(stdout_lines)
+    try:
+        current_value = get_current_value(stdout_lines)
+    except ValueError as e:
+        # an invalid measurement is neither a regression nor a pass
+        print(f"No valid measurement, exit with {EXIT_CODE_SKIP}: {e}")
+        exit(EXIT_CODE_SKIP)
     if current_value == 0 and "accuracy" in REPRO_CMDLINE:
         print("Accuracy test failed, exit with 1.")
         exit(1)

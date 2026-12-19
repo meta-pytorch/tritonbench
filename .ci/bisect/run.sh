@@ -136,6 +136,11 @@ if [ ${PREFLIGHT_RC} -eq 0 ]; then
     echo "The regression detector exited with 0, meaning the bad commit behaves the same as the good commit, or baseline fails to run."
     echo "Please verify that your good_commit and bad_commit are correct, or adjust the REGRESSION_THRESHOLD (currently ${REGRESSION_THRESHOLD}%)."
     exit 1
+elif [ ${PREFLIGHT_RC} -eq 125 ] && [ ${FUNCTIONAL} -ne 1 ]; then
+    echo "ERROR: No valid measurement on bad commit (${BAD_COMMIT}), so a performance regression can't be confirmed."
+    echo "The benchmark printed no valid average, most likely because the backend failed on some inputs. See the output above."
+    echo "Please check the repro command line, e.g. leave out the inputs that fail."
+    exit 1
 elif [ ${PREFLIGHT_RC} -ne 1 ] && [ ${FUNCTIONAL} -ne 1 ]; then
     echo "WARNING: Pre-flight regression check exited with unexpected code ${PREFLIGHT_RC}."
     echo "This may indicate a build or environment issue. Proceeding with bisect anyway."
