@@ -364,6 +364,7 @@ def cross_entropy_forward(
         # TODO: 32 seems to give the best performance
         # Performance is quite sensitive to num_warps
         num_warps=32 if not is_hip() else 16,
+        **({"waves_per_eu": 8} if is_hip() else {}),
     )
 
     if reduction == "none":
