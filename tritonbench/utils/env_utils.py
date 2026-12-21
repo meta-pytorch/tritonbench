@@ -189,6 +189,14 @@ def get_num_sms(device=None) -> int:
     return torch.cuda.get_device_properties(device).multi_processor_count
 
 
+def get_llc_size(device=None) -> int:
+    device = torch.device(device) if device is not None else None
+    device_type = device.type if device is not None else get_current_device()
+    if device_type == "xpu":
+        return torch.xpu.get_device_properties(device).last_level_cache_size
+    return torch.cuda.get_device_properties(device).L2_cache_size
+
+
 def is_hip_mi200():
     try:
         target = triton.runtime.driver.active.get_current_target()

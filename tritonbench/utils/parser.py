@@ -477,6 +477,16 @@ def get_parser(args=None):
         help="Skip the L2 cache clearing during benchmarking",
     )
     parser.add_argument(
+        "--rotating-buffers",
+        action="store_true",
+        help="Measure latency over rotating copies of each input instead of clearing "
+        "the cache before every call. The copies together hold several times the "
+        "device's last-level cache and every call keeps its own output, so each "
+        "call reads its inputs from DRAM and pays the write-back of earlier "
+        "outputs, as in back-to-back execution. Works with the default "
+        "--latency-measure-mode, with or without --cudagraph.",
+    )
+    parser.add_argument(
         "--ncu-kernel-name",
         type=str,
         default=None,
@@ -562,6 +572,17 @@ def get_parser(args=None):
         parser.error("cannot specify operator when in CI mode")
     if args.cudagraph and args.entropy_criterion:
         parser.error("cannot use cudagraph with entropy-criterion")
+    if args.rotating_buffers and (
+        args.latency_measure_mode != "triton_do_bench"
+        or args.entropy_criterion
+        or args.repcnt is not None
+    ):
+        parser.error(
+            "--rotating-buffers works only with the default --latency-measure-mode "
+            "triton_do_bench, without --entropy-criterion or --repcnt"
+        )
+    if args.rotating_buffers and args.device not in ("cuda", "xpu"):
+        parser.error("--rotating-buffers requires --device cuda or xpu")
     if not args.op and not args.op_collection:
         print(
             "Neither operator nor operator collection is specified. Running all operators in the default collection."

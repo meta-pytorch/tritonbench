@@ -2,6 +2,7 @@ import logging
 import re
 import statistics
 import time
+from contextlib import nullcontext
 from functools import partial
 from typing import List, Optional
 
@@ -307,6 +308,72 @@ def _do_bench_cudagraph_with_cache_clear(
 
     times = torch.tensor(all_kernel_times, dtype=torch.float)
     return summarize_statistics(times, quantiles, return_mode)
+
+
+def do_bench_rotating(
+    fns,
+    warmup=None,
+    rep=None,
+    grad_to_none=None,
+    use_cuda_graphs=False,
+) -> List[float]:
+    device_module = get_device_module()
+    grad_to_none = grad_to_none or [None] * len(fns)
+
+    def cycle():
+        outputs = []
+        for fn, grads in zip(fns, grad_to_none):
+            if grads is not None:
+                for x in grads:
+                    x.grad = None
+            outputs.append(fn())
+        return outputs
+
+    stream = device_module.Stream() if use_cuda_graphs else None
+    with device_module.stream(stream) if stream is not None else nullcontext():
+        run = cycle
+        captured_outputs = None
+        if use_cuda_graphs:
+            cycle()
+            for grads in grad_to_none:
+                for x in grads or ():
+                    x.detach_()
+                    x.requires_grad_(True)
+                    x.grad = None
+            device_module.synchronize()
+            graph = get_graph_cls()()
+            with device_module.graph(graph):
+                captured_outputs = cycle()
+            device_module.synchronize()
+            run = graph.replay
+
+        estimate_ms = max(estimate_gpu_runtime_ms(run), 1e-3)
+        warmup, rep = resolve_warmup_and_rep(warmup, rep, estimate_ms / len(fns))
+        for _ in range(max(1, int(warmup / estimate_ms))):
+            run()
+        n_cycles = max(1, int(rep / estimate_ms))
+        start_events = [
+            device_module.Event(enable_timing=True) for _ in range(n_cycles)
+        ]
+        end_events = [device_module.Event(enable_timing=True) for _ in range(n_cycles)]
+        launch_start = time.perf_counter()
+        for start_event, end_event in zip(start_events, end_events):
+            start_event.record()
+            run()
+            end_event.record()
+        launch_ms = (time.perf_counter() - launch_start) * 1e3
+        device_module.synchronize()
+        del captured_outputs
+    cycle_ms = [
+        start_event.elapsed_time(end_event)
+        for start_event, end_event in zip(start_events, end_events)
+    ]
+    if not use_cuda_graphs and launch_ms >= 0.9 * sum(cycle_ms):
+        logger.warning(
+            "--rotating-buffers: the host launched the calls about as slowly as "
+            "the device ran them, so the latency includes launch gaps; add --cudagraph"
+        )
+    return [ms / len(fns) for ms in cycle_ms]
 
 
 def _do_bench_profiler(

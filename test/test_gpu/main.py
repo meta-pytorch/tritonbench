@@ -247,3 +247,28 @@ for operator in TEST_OPERATORS:
         f"test_gpu_tritonbench_{operator}",
         make_test(operator),
     )
+
+
+class TestRotatingBuffers(unittest.TestCase):
+    def test_vector_add_latency(self):
+        for extra in ([], ["--cudagraph"]):
+            args = [
+                "--op",
+                "vector_add",
+                "--device",
+                TEST_DEVICE,
+                "--input-id",
+                "8",
+                "--num-inputs",
+                "1",
+                "--metrics",
+                "latency",
+                "--rotating-buffers",
+                *extra,
+            ]
+            with self.subTest(extra=extra):
+                opbench = MaybeTestOperatorTask("vector_add", args)
+                opbench.run()
+                opbench.check_output()
+                for metrics in opbench.op.output.result[0][1].values():
+                    self.assertGreater(metrics.latency.p50, 0)
