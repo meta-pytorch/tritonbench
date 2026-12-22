@@ -99,6 +99,11 @@ class TestNormality(unittest.TestCase):
         _, p = shapiro_wilk([rng.expovariate(1.0) for _ in range(200)])
         self.assertLess(p, 1e-6)
 
+    def test_shapiro_wilk_small_p_value(self):
+        # Reference from scipy.stats.shapiro on the same two-level sample.
+        _, p = shapiro_wilk([1.0] * 100 + [10.0] * 100)
+        self.assertTrue(math.isclose(p, 1.9972082296577318e-20, rel_tol=1e-6), p)
+
     def test_shapiro_wilk_undefined_cases(self):
         self.assertIsNone(shapiro_wilk([1.0, 2.0]))
         self.assertIsNone(shapiro_wilk([1.0, 1.0, 1.0, 1.0]))
@@ -159,6 +164,11 @@ class TestHypothesisTests(unittest.TestCase):
         self.assertEqual(u, 0.0)
         self.assertAlmostEqual(rank_biserial, 1.0)
         self.assertLess(p, 0.05)
+
+    def test_mann_whitney_u_small_p_value(self):
+        # Reference from scipy.stats.mannwhitneyu with method="asymptotic".
+        _, p, _ = mann_whitney_u(range(1, 51), range(51, 101))
+        self.assertTrue(math.isclose(p, 7.066071930388932e-18, rel_tol=1e-10), p)
 
     def test_mann_whitney_u_identical_samples(self):
         u, p, rank_biserial = mann_whitney_u([1, 2, 3], [1, 2, 3])
