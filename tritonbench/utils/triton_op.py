@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, Type, 
 import psutil
 import tabulate
 import torch
-from torch.utils._pytree import tree_map
+from torch.utils._pytree import tree_leaves, tree_map
 
 # Triton is optional so non-Triton devices (cpu, tpu) can run without it.
 # triton is only used inside Triton/CUDA-specific code paths below.
@@ -55,7 +55,7 @@ except ImportError:
         """Placeholder when triton.tlx.ops.UnsupportedOp is unavailable."""
 
 
-from tritonbench.components.do_bench import do_bench_wrapper, Latency
+from tritonbench.components.do_bench import do_bench_rotating, do_bench_wrapper, Latency
 from tritonbench.components.do_bench.utils import (
     estimate_gpu_runtime_ms,
     resolve_warmup_and_rep,
@@ -81,6 +81,7 @@ from tritonbench.utils.env_utils import (
     get_device_module,
     get_device_name,
     get_graph_cls,
+    get_llc_size,
     is_fbcode,
     is_hip,
     is_mtia,
@@ -807,6 +808,41 @@ def override_args(args_to_override):
     parser = get_parser()
     tb_args, extra_args = parser.parse_known_args(args_to_override)
     return tb_args, extra_args
+
+
+def _clone_tensors(inputs):
+    clones = {}
+
+    def clone(x):
+        if not isinstance(x, torch.Tensor):
+            return x
+        if id(x) not in clones:
+            copy = x.detach().clone()
+            if isinstance(x, torch.nn.Parameter):
+                copy = torch.nn.Parameter(copy, requires_grad=x.requires_grad)
+            else:
+                copy.requires_grad_(x.requires_grad)
+            clones[id(x)] = copy
+        return clones[id(x)]
+
+    return tree_map(clone, inputs)
+
+
+def _tensor_bytes(inputs) -> int:
+    storages = {}
+    for x in tree_leaves(inputs):
+        if isinstance(x, torch.Tensor):
+            storage = x.untyped_storage()
+            storages[(x.device, storage.data_ptr())] = storage.nbytes()
+    return sum(storages.values())
+
+
+_MAX_ROTATING_COPIES = 4096
+
+
+def _num_rotating_copies(copy_bytes: int, llc_size: int) -> int:
+    footprint = max(4 * llc_size, 256 * 2**20)
+    return min(-(-footprint // copy_bytes), _MAX_ROTATING_COPIES)
 
 
 class BenchmarkOperator(metaclass=PostInitProcessor):
@@ -2190,6 +2226,51 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
             remove_outliers=True,
         )
 
+    def _measure_latency_rotating(self, fn_name, fn, warmup, rep):
+        device_module = get_device_module()
+        inputs = self.example_inputs
+        device_module.synchronize()
+        allocated = device_module.memory_allocated()
+        output = fn()
+        device_module.synchronize()
+        output_bytes = max(0, device_module.memory_allocated() - allocated)
+        del output
+        copy_bytes = max(1, _tensor_bytes(inputs) + output_bytes)
+        num_copies = _num_rotating_copies(copy_bytes, get_llc_size())
+        fns = [fn]
+        grad_to_none = [self.get_grad_to_none(inputs)]
+        shared_bwd_grad = getattr(self, "_shared_bwd_grad", None)
+        try:
+            while len(fns) < num_copies:
+                free_bytes, _ = device_module.mem_get_info()
+                if free_bytes < 2 * copy_bytes:
+                    logger.warning(
+                        "--rotating-buffers: device memory holds only %d of %d "
+                        "copies of the input of %s",
+                        len(fns),
+                        num_copies,
+                        fn_name,
+                    )
+                    break
+                self.example_inputs = _clone_tensors(inputs)
+                self._shared_bwd_grad = None
+                copy_fn = self._get_bm_func(fn_name)
+                copy_fn()
+                fns.append(copy_fn)
+                grad_to_none.append(self.get_grad_to_none(self.example_inputs))
+        finally:
+            self.example_inputs = inputs
+            self._shared_bwd_grad = shared_bwd_grad
+        return Latency(
+            times=do_bench_rotating(
+                fns,
+                warmup,
+                rep,
+                grad_to_none=grad_to_none,
+                use_cuda_graphs=self.use_cuda_graphs,
+            )
+        )
+
     def _do_bench(
         self,
         input_id: int,
@@ -2242,7 +2323,12 @@ class BenchmarkOperator(metaclass=PostInitProcessor):
                     self.cudagraph_config.num_inputs_per_iter = (
                         self.get_num_inputs_per_iter(self.example_inputs)
                     )
-                metrics.latency = self._measure_latency(fn, warmup, rep, repcnt)
+                if getattr(self.tb_args, "rotating_buffers", False):
+                    metrics.latency = self._measure_latency_rotating(
+                        fn_name, fn, warmup, rep
+                    )
+                else:
+                    metrics.latency = self._measure_latency(fn, warmup, rep, repcnt)
                 if metrics.latency is not None:
                     metrics.latency.scale(self.get_latency_scale(self.example_inputs))
             if {
