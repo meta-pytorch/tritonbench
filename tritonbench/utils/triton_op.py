@@ -399,6 +399,7 @@ class BenchmarkOperatorResult:
             # Append x_only metrics
             for x_only_metric in x_only_metrics:
                 if x_val == "hashes" and len(hashes) > 0:
+                    row.append(None)
                     continue
                 next_val = None
                 # retrieve x_only metrics from the first backend metrics
@@ -422,7 +423,12 @@ class BenchmarkOperatorResult:
                 col_num += 1
             for backend in backends:
                 if x_val == "hashes" and len(hashes) > 0:
-                    row.append(hashes[backend])
+                    # One cell per column, with the hash in the backend's
+                    # kernel_source_hash column.
+                    row.extend(
+                        hashes[backend] if metric == "kernel_source_hash" else None
+                        for metric in key_metrics[backend]
+                    )
                     continue
                 metrics_dict = asdict(y_val[backend])
                 if "kernel_source_hash" in metrics_dict:
